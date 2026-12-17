@@ -7,7 +7,7 @@
 )
 
 def Xform "bipedal_robot" (
-    prepend references = @./robot.usd@
+    prepend payload = [@./physics.usd@, @./metadata.usd@]
 )
 {
     def Scope "Tron2Looks"

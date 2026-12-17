@@ -1,7 +1,7 @@
 #usda 1.0
 (
     defaultPrim = "DAM_Tron2A"
-    doc = "DAM Tron2A with two driven dispatch-crate fixtures from 尼得科.stp."
+    doc = "DAM Tron2A with two driven tote grippers from 尼得科.stp."
     kilogramsPerUnit = 1
     metersPerUnit = 1
     upAxis = "Z"
@@ -9,7 +9,7 @@
 
 def Xform "DAM_Tron2A" (
     kind = "component"
-    prepend references = @./usd/dam_colored.usda@
+    prepend references = @./layers/appearance.usda@
 )
 {
     custom rel fixture:clampL = </DAM_Tron2A/joints/dispatch_clamp_L_Joint>
@@ -40,19 +40,14 @@ def Xform "DAM_Tron2A" (
         }
 
         def Xform "DispatchFixture" (
-            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/L/Fixed>
+            prepend references = @../attachments/gripper.usdc@</DispatchFixtures/L/Fixed>
         )
         {
-            over "SensorBracket" (
-                active = false
-            )
-            {
-            }
         }
 
         def Camera "LeftWristCamera" (
             customData = {
-                string mount = "Dispatch fixture with D405 housing. Optical pose is a simulation estimate."
+                string mount = "Tote gripper with D405 housing. Optical pose is a simulation estimate."
                 int2 resolution = (640, 480)
             }
         )
@@ -73,17 +68,11 @@ def Xform "DAM_Tron2A" (
             rel material:binding = </DAM_Tron2A/grasper_L_Link/LeftWristCameraMount/Looks/WristAdapter>
 
             def Xform "D405" (
-                prepend references = @./attachments/wrist_d405.usdc@
+                prepend references = @../attachments/wrist_d405.usdc@
             )
             {
                 matrix4d xformOp:transform = ( (-0.13843895266626474, 0.9903709690740474, 6.93889390390723e-18, 0), (-0.2642692520779753, -0.03694086319369548, 0.9637412178757597, 0), (0.9544613238842189, 0.1334193248440306, 0.2668386496880611, -0), (0.07300000000000001, -0.016000000000000004, -0.13599999999999998, 1.0000000000000002) )
                 uniform token[] xformOpOrder = ["xformOp:transform"]
-
-                over "WristBracket" (
-                    active = false
-                )
-                {
-                }
 
                 over "CameraHousing"
                 {
@@ -183,7 +172,7 @@ def Xform "DAM_Tron2A" (
         uniform token[] xformOpOrder = ["xformOp:transform"]
 
         def Xform "CarriageAssembly" (
-            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/L/Slide>
+            prepend references = @../attachments/gripper.usdc@</DispatchFixtures/L/Slide>
         )
         {
         }
@@ -261,19 +250,14 @@ def Xform "DAM_Tron2A" (
         }
 
         def Xform "DispatchFixture" (
-            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/R/Fixed>
+            prepend references = @../attachments/gripper.usdc@</DispatchFixtures/R/Fixed>
         )
         {
-            over "SensorBracket" (
-                active = false
-            )
-            {
-            }
         }
 
         def Camera "RightWristCamera" (
             customData = {
-                string mount = "Dispatch fixture with D405 housing. Optical pose is a simulation estimate."
+                string mount = "Tote gripper with D405 housing. Optical pose is a simulation estimate."
                 int2 resolution = (640, 480)
             }
         )
@@ -294,17 +278,11 @@ def Xform "DAM_Tron2A" (
             rel material:binding = </DAM_Tron2A/grasper_R_Link/RightWristCameraMount/Looks/WristAdapter>
 
             def Xform "D405" (
-                prepend references = @./attachments/wrist_d405.usdc@
+                prepend references = @../attachments/wrist_d405.usdc@
             )
             {
                 matrix4d xformOp:transform = ( (0.13843895266626474, 0.9903709690740474, -6.93889390390723e-18, 0), (-0.2642692520779753, 0.03694086319369548, 0.9637412178757597, -0), (0.9544613238842189, -0.1334193248440306, 0.2668386496880611, 0), (0.07300000000000001, 0.016000000000000004, -0.13599999999999998, 1.0000000000000002) )
                 uniform token[] xformOpOrder = ["xformOp:transform"]
-
-                over "WristBracket" (
-                    active = false
-                )
-                {
-                }
 
                 over "CameraHousing"
                 {
@@ -404,7 +382,7 @@ def Xform "DAM_Tron2A" (
         uniform token[] xformOpOrder = ["xformOp:transform"]
 
         def Xform "CarriageAssembly" (
-            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/R/Slide>
+            prepend references = @../attachments/gripper.usdc@</DispatchFixtures/R/Slide>
         )
         {
         }

@@ -18,7 +18,7 @@
         }
     }
     defaultPrim = "World"
-    doc = "Enclosed dispatch transfer workcell. World/map use metres and Z-up."
+    doc = "Enclosed tote transfer workcell. World/map use metres and Z-up."
     framesPerSecond = 60
     kilogramsPerUnit = 1
     metersPerUnit = 1
@@ -3849,13 +3849,13 @@ def Xform "World"
             uniform token[] xformOpOrder = ["xformOp:translate"]
 
             def Xform "Rack" (
-                prepend references = @props/dispatch_rack.usd@
+                prepend references = @props/rack.usd@
             )
             {
             }
 
             def Xform "ReserveLeft" (
-                prepend references = @props/dispatch_crate.usd@
+                prepend references = @props/crate.usd@
             )
             {
                 double3 xformOp:translate = (-0.415, -0.35, 0.6802)
@@ -3863,7 +3863,7 @@ def Xform "World"
             }
 
             def Xform "ReserveCenter" (
-                prepend references = @props/dispatch_crate.usd@
+                prepend references = @props/crate.usd@
             )
             {
                 double3 xformOp:translate = (0, -0.35, 0.6802)
@@ -3871,7 +3871,7 @@ def Xform "World"
             }
 
             def Xform "ReserveRight" (
-                prepend references = @props/dispatch_crate.usd@
+                prepend references = @props/crate.usd@
             )
             {
                 double3 xformOp:translate = (0.415, -0.35, 0.6802)
@@ -3879,7 +3879,7 @@ def Xform "World"
             }
 
             def Xform "TransferCrate" (
-                prepend references = @props/dispatch_crate.usd@
+                prepend references = @props/crate.usd@
             )
             {
                 double3 xformOp:translate = (0, -0.35, 0.4302)
@@ -3894,7 +3894,7 @@ def Xform "World"
             uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
 
             def Xform "Rack" (
-                prepend references = @props/dispatch_rack.usd@
+                prepend references = @props/rack.usd@
             )
             {
             }
@@ -4427,7 +4427,7 @@ def Xform "World"
     }
 
     def Xform "DAM" (
-        prepend references = @../../robot/DAM_Tron2A/dam_dispatch.usda@
+        prepend references = @../../robot/DAM_Tron2A/robot/robot.usda@
     )
     {
         quatd xformOp:orient = (0.7071067811865476, 0, 0, 0.7071067811865475)
