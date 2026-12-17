@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Check a NiDec LeRobot dataset and launch FluxVLA PI0.5 training."""
+
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RECIPE = ROOT / "configs/fluxvla/pi05_tron2_transfer.py"
+
+
+def check_dataset(root, fps, cameras, action_dim):
+    """Validate LeRobot metadata, prompts, camera files, and pause ranges.
+
+    Args:
+        root: LeRobot dataset directory.
+        fps: Expected sampling frequency.
+        cameras: Ordered LeRobot feature keys for the three views.
+        action_dim: Number of robot action and state channels.
+
+    Returns:
+        Episode parquet paths and any metadata replacements needed for training.
+    """
+    import av
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    meta = root / "meta"
+    info = json.loads((meta / "info.json").read_text())
+    if info["codebase_version"] != "v3.0" or info["robot_type"] != "DAM_Tron2A":
+        raise ValueError(f"{root}: expected LeRobot v3.0 for DAM_Tron2A")
+    if info["fps"] != fps:
+        raise ValueError(f"{root}: expected {fps} fps, found {info['fps']}")
+    layout = json.loads((meta / "action_space.json").read_text())
+    for key in ("action", "observation.state"):
+        feature = info["features"][key]
+        if feature["shape"] != [action_dim] or feature["names"] != layout["names"]:
+            raise ValueError(f"{root}: invalid {key} layout")
+    if layout["frame"] != "absolute" or layout["relative_indices"]:
+        raise ValueError(f"{root}: expected recorded absolute targets and base velocities")
+    if any(info["features"][camera]["dtype"] != "video" for camera in cameras):
+        raise ValueError(f"{root}: expected all three video features")
+
+    task_rows = pq.read_table(meta / "tasks.parquet").to_pylist()
+    tasks = {row.get("task", row.get("__index_level_0__")) for row in task_rows}
+    if not tasks or any(not isinstance(task, str) or not task.strip() for task in tasks):
+        raise ValueError(f"{root}: tasks.parquet must contain non-empty instructions")
+    data_files = sorted((root / "data").rglob("*.parquet"))
+    if not data_files or not (meta / "stats.json").is_file():
+        raise ValueError(f"{root}: missing frame parquet or dataset statistics")
+    task_ids = {row["task_index"] for row in task_rows}
+    data_frames = 0
+    for path in data_files:
+        data = pq.read_table(path, columns=["task_index"])
+        data_frames += data.num_rows
+        if not set(data["task_index"].unique().to_pylist()) <= task_ids:
+            raise ValueError(f"{path}: unknown task_index in frame parquet")
+
+    episodes = sorted((meta / "episodes").rglob("*.parquet"))
+    if not episodes:
+        raise ValueError(f"{root}: no episode metadata")
+    replacements = {}
+    decoded = set()
+    has_pauses = False
+    count = frames = 0
+    for path in episodes:
+        table = pq.read_table(path)
+        names, starts, ends = [], [], []
+        for row in table.to_pylist():
+            count += 1
+            length = row["length"]
+            frames += length
+            task = row["tasks"]
+            if len(task) != 1 or task[0] not in tasks:
+                raise ValueError(f"Episode {row['episode_index']}: expected one known instruction")
+            start = row.get("segment_start_frames") or [0]
+            end = start[1:] + [length]
+            if start[0] != 0 or any(a >= b for a, b in zip(start, end)):
+                raise ValueError(f"Episode {row['episode_index']}: invalid pause ranges")
+            has_pauses |= len(start) > 1
+            names.append(task * len(start))
+            starts.append(start)
+            ends.append(end)
+
+            for camera in cameras:
+                prefix = f"videos/{camera}"
+                movie = root / info["video_path"].format(
+                    video_key=camera, chunk_index=row[f"{prefix}/chunk_index"],
+                    file_index=row[f"{prefix}/file_index"],
+                )
+                if movie in decoded:
+                    continue
+                with av.open(str(movie)) as video:
+                    if next(video.decode(video=0), None) is None:
+                        raise ValueError(f"No video frames in {movie}")
+                decoded.add(movie)
+
+        table = table.append_column("dense_subtask_names", pa.array(names, pa.list_(pa.string())))
+        table = table.append_column("dense_subtask_start_frames", pa.array(starts, pa.list_(pa.int64())))
+        table = table.append_column("dense_subtask_end_frames", pa.array(ends, pa.list_(pa.int64())))
+        replacements[path] = table
+
+    if count != info["total_episodes"] or frames != info["total_frames"] or data_frames != frames:
+        raise ValueError(f"{root}: inconsistent episode or frame count")
+    if frames <= count:
+        raise ValueError(f"{root}: invalid episode or frame count for training")
+    print(f"LeRobot v3 OK: {count} episodes, {frames} frames, {fps} fps, "
+          f"{action_dim} channels, {len(decoded)} video files decoded, "
+          f"pause boundaries {'present' if has_pauses else 'absent'}.", flush=True)
+    return replacements if has_pauses else {}
+
+
+def dataset_view(root, destination, replacements):
+    """Link the source data and add pause boundaries to the training metadata.
+
+    Args:
+        root: Original LeRobot dataset.
+        destination: Location for the metadata view inside the run directory.
+        replacements: Episode parquet tables with the original prompt per segment.
+
+    Returns:
+        The original dataset path or the derived view used by FluxVLA.
+    """
+    if not replacements:
+        return root
+    import pyarrow.parquet as pq
+
+    destination.mkdir()
+    for folder in ("data", "videos"):
+        (destination / folder).symlink_to(root / folder, target_is_directory=True)
+    for path in (root / "meta").rglob("*"):
+        if not path.is_file():
+            continue
+        target = destination / path.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path in replacements:
+            pq.write_table(replacements[path], target)
+        else:
+            target.symlink_to(path)
+    return destination
+
+
+def main():
+    """Load the NiDec YAML and either check data or start upstream training."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=RECIPE.with_name("transfer.yaml"))
+    parser.add_argument("--dataset", type=Path, help="Override dataset_root for this invocation")
+    parser.add_argument("--name", default=datetime.now().strftime("transfer-%Y%m%d-%H%M%S"))
+    parser.add_argument("--check", action="store_true", help="Check the dataset on CPU and exit")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[\w][\w.-]*", args.name):
+        parser.error("--name must be a single directory name")
+
+    try:
+        import yaml
+
+        config = yaml.safe_load(args.config.read_text())
+        for key in ("fluxvla_root", "dataset_root", "checkpoint_dir", "output_root"):
+            config[key] = str((ROOT / Path(config[key]).expanduser()).resolve())
+        dataset_root = args.dataset.resolve() if args.dataset else Path(config["dataset_root"])
+        config["dataset_root"] = str(dataset_root)
+        recipe = runpy.run_path(str(RECIPE))
+        replacements = check_dataset(dataset_root, config["data"]["fps"], recipe["CAMERAS"],
+                                     recipe["ACTION_DIM"])
+        if args.check:
+            return 0
+
+        upstream = Path(config["fluxvla_root"])
+        train_script = upstream / "scripts/train.py"
+        if not train_script.is_file():
+            raise ValueError(f"FluxVLA source checkout required at {upstream}")
+        checkpoint = Path(config["checkpoint_dir"])
+        for name in ("model.safetensors", "tokenizer_config.json"):
+            if not (checkpoint / name).is_file():
+                raise ValueError(f"PI0.5 checkpoint is missing {checkpoint / name}")
+
+        import torch
+        from safetensors import safe_open
+
+        with safe_open(str(checkpoint / "model.safetensors"), framework="pt") as weights:
+            if not weights.keys():
+                raise ValueError(f"No tensors in {checkpoint / 'model.safetensors'}")
+        gpus = config["training"]["gpus"]
+        if not 1 <= gpus <= torch.cuda.device_count():
+            raise ValueError(f"Requested {gpus} GPUs, found {torch.cuda.device_count()}")
+        work_dir = Path(config["output_root"]) / args.name
+        dataset_arg = work_dir / "dataset" if replacements else dataset_root
+        effective = recipe["build_recipe"](config, dataset_arg, checkpoint, work_dir, bool(replacements))
+        work_dir.mkdir(parents=True, exist_ok=False)
+        dataset_view(dataset_root, dataset_arg, replacements)
+        (work_dir / "transfer.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+        recipe_path = work_dir / "fluxvla_config.json"
+        recipe_path.write_text(json.dumps(effective, indent=2) + "\n")
+        if (upstream / ".git").exists():
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=upstream, text=True)
+            (work_dir / "fluxvla_revision.txt").write_text(revision)
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(RECIPE.parent), *filter(None, [env.get("PYTHONPATH")])],
+        )
+        return subprocess.call([
+            sys.executable, "-m", "torch.distributed.run", "--standalone",
+            "--nproc-per-node", str(gpus), str(train_script),
+            "--config", str(recipe_path), "--work-dir", str(work_dir),
+        ], cwd=upstream, env=env)
+    except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"train_fluxvla: {exc}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
