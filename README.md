@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/figs/workcell-cover.jpg" alt="厂房搬运仿真中的 DAM 机器人与取放箱工位" width="960"></p>
+<p align="center"><img src="assets/figs/workcell-cover.jpg" alt="厂房搬运仿真中的 DAM 机器人与取放箱工位" width="300"></p>
 
 # 调度箱周转训练平台
 
@@ -44,6 +44,18 @@ python -m teleop --probe-pico
 # 使用 GPU 无头渲染并录制 30 帧，用于相机与 MCAP 验证
 python -m teleop --smoke-frames 30 --output <out_put_dir>
 ```
+
+#### MCAP 转 LeRobot v3
+
+```bash
+conda activate leisaac
+scripts/mcap2lerobot \
+  --input "recordings/<会话目录>" \
+  --output datasets/move_the_tote_from_rack_a_to_rack_b/claw_v3_sim_1 \
+  --instruction 'Move the tote from rack A to rack B.'
+```
+
+`--input` 可接收一个或多个 MCAP 文件或录制目录，`--output` 指向新建的数据集目录。导出时，**语言指令必填**。
 
 ### 4. 模型训练
 

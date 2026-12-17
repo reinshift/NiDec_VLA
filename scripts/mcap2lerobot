@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Convert synchronized NiDec ROS 2 MCAP recordings to a local LeRobot v3 dataset."""
+
+import argparse
+from dataclasses import dataclass
+from itertools import groupby
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+
+SCHEMA = "nidec.transfer.ros2.v1"
+CAMERAS = ("cam_high", "cam_left_wrist", "cam_right_wrist")
+TIMING_FIELDS = ("generation", "step", "simulation_ns", "command_sequence", "wall_ns")
+TIMING_TOPIC = "/embodi/frame_timing"
+ARM_AXES = ("proximal_pitch", "proximal_roll", "proximal_yaw", "elbow",
+            "wrist_yaw", "wrist_pitch", "wrist_roll")
+GRIPPERS = ("left_gripper", "right_gripper")
+HEAD = ("head_pitch_Joint", "head_yaw_Joint")
+LEFT, RIGHT = (tuple(f"{axis}_{side}_Joint" for axis in ARM_AXES) for side in ("L", "R"))
+NAMES = (*LEFT, GRIPPERS[0], *RIGHT, GRIPPERS[1], *HEAD, "linear_x", "angular_z", "lifter_joint")
+JOINTS = (*LEFT, *RIGHT, *HEAD)
+JOINT_STATE = "sensor_msgs/msg/JointState"
+TWIST = "geometry_msgs/msg/TwistStamped"
+IMAGE = "sensor_msgs/msg/CompressedImage"
+TOPICS = {
+    TIMING_TOPIC: "std_msgs/msg/UInt64MultiArray",
+    **dict.fromkeys(("/joint_states", "/joint_command", "/gripper_state", "/gripper_command",
+                     "/lifter/state", "/lifter/command"), JOINT_STATE),
+    "/chassis/twist": TWIST,
+    "/chassis/command": TWIST,
+}
+
+
+@dataclass(frozen=True)
+class Episode:
+    """An input recording and its optional session manifest entry."""
+
+    path: Path
+    manifest: dict
+
+
+@dataclass(frozen=True)
+class Layout:
+    """The fixed-step frequency and the three camera topics and image sizes."""
+
+    fps: int
+    topics: dict
+    shapes: dict
+
+
+def manifest_episodes(path):
+    """Read committed episodes in their original manifest order.
+
+    Args:
+        path: A session's manifest.json.
+
+    Returns:
+        Episodes with paths resolved relative to the session.
+    """
+    manifest = json.loads(path.read_text())
+    if manifest["schema"] != SCHEMA:
+        raise ValueError(f"{path}: unsupported recording schema {manifest['schema']!r}")
+    episodes = []
+    for entry in manifest["episodes"]:
+        relative = Path(entry["file"])
+        bag = (path.parent / relative).resolve()
+        if not bag.is_relative_to(path.parent) or any(part.startswith(".") for part in relative.parts):
+            raise ValueError(f"{path}: invalid episode path {relative}")
+        if bag.suffix != ".mcap" or not bag.is_file():
+            raise ValueError(f"{path}: missing MCAP file {relative}")
+        episodes.append(Episode(bag, entry))
+    return episodes
+
+
+def find_episodes(inputs):
+    """Resolve MCAP files, episode folders, sessions and the recordings root.
+
+    Args:
+        inputs: User-supplied input paths, in conversion order.
+
+    Returns:
+        The ordered list of unique input episodes.
+    """
+    episodes = []
+    for requested in inputs:
+        path = requested.expanduser().resolve(strict=True)
+        if path.is_file() and path.suffix == ".mcap":
+            manifest = path.parent.parent / "manifest.json"
+            matches = (
+                [ep for ep in manifest_episodes(manifest) if ep.path == path]
+                if manifest.is_file() else []
+            )
+            episodes.extend(matches or [Episode(path, {})])
+        elif path.is_dir():
+            manifest = path / "manifest.json"
+            manifests = [manifest] if manifest.is_file() else sorted(path.glob("*/manifest.json"))
+            if manifests:
+                episodes.extend(ep for item in manifests for ep in manifest_episodes(item))
+            else:
+                bags = sorted(path.glob("*.mcap"))
+                if not bags:
+                    raise ValueError(f"{path}: no MCAP files or recording manifests found")
+                episodes.extend(find_episodes(bags))
+        else:
+            raise ValueError(f"{path}: expected a .mcap file or recording directory")
+    if not episodes:
+        raise ValueError("No saved MCAP episodes found")
+    if len({episode.path for episode in episodes}) != len(episodes):
+        raise ValueError("The input includes the same MCAP file more than once")
+    return episodes
+
+
+def read_layout(reader):
+    """Read and validate the NiDec recording header.
+
+    Args:
+        reader: An MCAP reader positioned on the source recording.
+
+    Returns:
+        The layout used by all frames in this recording.
+    """
+    headers = [item for item in reader.iter_metadata() if item.name == "episode"]
+    if len(headers) != 1:
+        raise ValueError("Expected exactly one episode metadata record in the MCAP")
+    info = {key: json.loads(value) for key, value in headers[0].metadata.items()}
+    if info["schema"] != SCHEMA or info["robot_type"] != "DAM_Tron2A":
+        raise ValueError("Expected a NiDec DAM_Tron2A recording")
+    if info["timing_topic"] != TIMING_TOPIC or tuple(info["timing_fields"]) != TIMING_FIELDS:
+        raise ValueError("Unexpected frame timing layout")
+    if len(info["joint_names"]) != len(JOINTS) or set(info["joint_names"]) != set(JOINTS):
+        raise ValueError("Expected both seven-joint arms and two head joints")
+    fps, topics, shapes = info["nominal_fps"], info["camera_topics"], info["camera_image_hw"]
+    if type(fps) is not int or fps <= 0:
+        raise ValueError(f"Invalid frame rate {fps!r}")
+    if topics.keys() != set(CAMERAS) or shapes.keys() != set(CAMERAS):
+        raise ValueError("Expected cam_high, cam_left_wrist and cam_right_wrist")
+    if len(set(topics.values())) != len(CAMERAS) or set(topics.values()) & TOPICS.keys():
+        raise ValueError("Each camera must have its own MCAP topic")
+    for name, shape in shapes.items():
+        if len(shape) != 2 or any(type(size) is not int or size < 2 or size % 2 for size in shape):
+            raise ValueError(f"{name}: H.264 requires positive, even image dimensions")
+    return Layout(fps, topics, {name: (*shape, 3) for name, shape in shapes.items()})
+
+
+def joint_values(message, names):
+    """Read a ROS JointState by joint name and check that no channel is missing."""
+    if len(message.name) != len(names) or set(message.name) != set(names):
+        raise ValueError(f"Expected joint names {list(names)}, got {list(message.name)}")
+    return dict(zip(message.name, message.position, strict=True))
+
+
+def motion_vector(joints, grippers, chassis, lift):
+    """Build one DAM vector in the reference dataset's 21-dimensional order."""
+    import numpy as np
+
+    values = joint_values(joints, JOINTS)
+    opening = joint_values(grippers, GRIPPERS)
+    for name, value in opening.items():
+        if not 0 <= value <= 100:
+            raise ValueError(f"{name}: gripper opening must be in [0, 100]")
+        values[name] = value / 100.0
+    values.update(joint_values(lift, ("lifter_joint",)))
+    values.update(linear_x=chassis.twist.linear.x, angular_z=chassis.twist.angular.z)
+    vector = np.asarray([values[name] for name in NAMES], dtype=np.float32)
+    if not np.isfinite(vector).all():
+        raise ValueError("Robot state or action contains a non-finite value")
+    return vector
+
+
+def read_frames(reader, layout, instruction):
+    """Yield LeRobot frames with original MCAP timing and synchronized observations.
+
+    Args:
+        reader: An open MCAP reader.
+        layout: The recording's camera and timing layout.
+        instruction: The language task to attach to every frame.
+
+    Yields:
+        A frame dictionary and whether a recorded pause preceded it.
+    """
+    import cv2
+    import numpy as np
+    from rosbags.typesys import Stores, get_typestore
+
+    store = get_typestore(Stores.ROS2_FOXY)
+    topics = {**TOPICS, **dict.fromkeys(layout.topics.values(), IMAGE)}
+    records = reader.iter_messages(topics=list(topics))
+    previous = None
+    for index, (wall_ns, group) in enumerate(groupby(records, key=lambda row: row[2].log_time)):
+        data = {}
+        for schema, channel, message in group:
+            name = channel.topic
+            if name in data:
+                raise ValueError(f"Frame {index}: duplicate topic {name}")
+            if (schema is None or schema.name != topics[name] or schema.encoding != "ros2msg"
+                    or channel.message_encoding != "cdr"
+                    or message.sequence != index or message.publish_time != wall_ns):
+                raise ValueError(f"Frame {index}: invalid CDR message or timing for {name}")
+            data[name] = store.deserialize_cdr(message.data, schema.name)
+        if missing := topics.keys() - data.keys():
+            raise ValueError(f"Frame {index}: missing topics {sorted(missing)}")
+        timing = tuple(map(int, data[TIMING_TOPIC].data))
+        if len(timing) != len(TIMING_FIELDS) or timing[-1] != wall_ns:
+            raise ValueError(f"Frame {index}: invalid simulation timing")
+        paused = False
+        if previous is not None:
+            generation, step, sim_ns, sequence, wall = timing
+            old_generation, old_step, old_sim_ns, old_sequence, old_wall = previous
+            delta = (sim_ns - old_sim_ns) * layout.fps
+            ticks = (delta + 500_000_000) // 1_000_000_000
+            if (generation != old_generation or step <= old_step or sequence < old_sequence
+                    or wall <= old_wall or ticks < 1 or abs(delta - ticks * 1_000_000_000) > layout.fps):
+                raise ValueError(f"Frame {index}: discontinuity outside the simulation clock")
+            paused = ticks > 1
+        previous = timing
+
+        frame = {
+            "task": instruction,
+            "observation.state": motion_vector(data["/joint_states"], data["/gripper_state"],
+                                               data["/chassis/twist"], data["/lifter/state"]),
+            "action": motion_vector(data["/joint_command"], data["/gripper_command"],
+                                    data["/chassis/command"], data["/lifter/command"]),
+        }
+        frame.update({f"source.{key}": np.array([value], dtype=np.int64)
+                      for key, value in zip(("frame_index", *TIMING_FIELDS), (index, *timing), strict=True)})
+        for name in CAMERAS:
+            image = cv2.imdecode(data[layout.topics[name]].data, cv2.IMREAD_COLOR)
+            if image is None or image.shape != layout.shapes[name]:
+                raise ValueError(f"Frame {index}: unreadable image or wrong size for {name}")
+            frame[f"observation.images.{name}"] = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        yield frame, paused
+
+
+def features(layout):
+    """Declare the same motion, camera and source fields as the reference simulation data."""
+    fields = {key: {"dtype": "float32", "shape": (len(NAMES),), "names": list(NAMES)}
+              for key in ("observation.state", "action")}
+    fields.update({f"source.{name}": {"dtype": "int64", "shape": (1,), "names": None}
+                   for name in ("frame_index", *TIMING_FIELDS)})
+    fields.update({f"observation.images.{name}": {
+        "dtype": "video", "shape": layout.shapes[name], "names": ["height", "width", "channels"],
+    } for name in CAMERAS})
+    return fields
+
+
+def save_recording(dataset, reader, episode, layout, instruction):
+    """Save one MCAP as one LeRobot episode and return its source metadata."""
+    segments = [0]
+    count = 0
+    first_wall = None
+    for frame, paused in read_frames(reader, layout, instruction):
+        if paused:
+            segments.append(count)
+        last_wall = int(frame["source.wall_ns"][0])
+        if count == 0:
+            first_wall = last_wall
+        dataset.add_frame(frame)
+        count += 1
+    if not count:
+        raise ValueError("No complete frames")
+
+    sidecar = episode.path.parent / "simulation.json"
+    saved_segments = None
+    if sidecar.is_file():
+        saved_segments = json.loads(sidecar.read_text()).get("segment_start_frames")
+    expected = {"frames": count, "segment_start_frames": segments,
+                "first_timestamp_ns": first_wall, "last_timestamp_ns": last_wall}
+    for key, value in expected.items():
+        if key in episode.manifest and episode.manifest[key] != value:
+            raise ValueError(f"MCAP {key} disagrees with manifest.json")
+    if saved_segments is not None and saved_segments != segments:
+        raise ValueError("MCAP pause boundaries disagree with simulation.json")
+    success = episode.manifest.get("success")
+    if success is not None and type(success) is not bool:
+        raise ValueError("Manifest success must be a boolean")
+    dataset.save_episode(parallel_encoding=False)
+    return {
+        "episode_success": {True: "success", False: "failure", None: "unknown"}[success],
+        "success": success,
+        "source_file": episode.manifest.get("file", str(episode.path)),
+        "source_from_frame": 0,
+        "source_to_frame": count,
+        "segment_start_frames": segments,
+        "measured_state_mask": [True] * len(NAMES),
+    }
+
+
+def write_source_metadata(root, rows):
+    """Attach episode provenance and the reference layout's dataset summary fields."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    for path in sorted((root / "meta/episodes").rglob("*.parquet")):
+        table = pq.read_table(path)
+        indices = table["episode_index"].to_pylist()
+        table = table.append_column("source_episode_index", pa.array(indices, type=pa.int64()))
+        for key in rows[0]:
+            dtype = pa.bool_() if key == "success" else None
+            table = table.append_column(key, pa.array([rows[i][key] for i in indices], type=dtype))
+        pq.write_table(table, path)
+    action_space = {
+        "frame": "absolute", "mode": None, "names": list(NAMES),
+        "relative_indices": [], "relative_names": [], "keep_absolute_keys": list(NAMES),
+    }
+    meta = root / "meta"
+    (meta / "action_space.json").write_text(json.dumps(action_space, indent=2) + "\n")
+    info_path = meta / "info.json"
+    info = json.loads(info_path.read_text())
+    info["total_chunks"] = len({path.parent for path in (root / "data").glob("chunk-*/*.parquet")})
+    info["total_videos"] = sum(1 for _ in (root / "videos").rglob("*.mp4"))
+    info_path.write_text(json.dumps(info, indent=2) + "\n")
+
+
+def convert(episodes, output, instruction):
+    """Publish the dataset after every episode and its metadata have been written.
+
+    Args:
+        episodes: Saved source episodes to convert.
+        output: A new dataset directory.
+        instruction: The task text to include in the dataset.
+
+    Returns:
+        The number of frames exported.
+    """
+    from lerobot.datasets.lerobot_dataset import CODEBASE_VERSION, LeRobotDataset
+    from mcap.reader import make_reader
+
+    if CODEBASE_VERSION != "v3.0":
+        raise ValueError(f"Expected a LeRobot v3.0 writer, got {CODEBASE_VERSION}")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"Output already exists: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as scratch:
+        root = Path(scratch) / "dataset"
+        dataset, layout, rows = None, None, []
+        try:
+            for episode in episodes:
+                try:
+                    with episode.path.open("rb") as stream:
+                        reader = make_reader(stream, validate_crcs=True)
+                        current = read_layout(reader)
+                        if dataset is None:
+                            layout = current
+                            dataset = LeRobotDataset.create(
+                                repo_id=output.name, fps=layout.fps, features=features(layout), root=root,
+                                robot_type="DAM_Tron2A", vcodec="h264", encoder_threads=2,
+                            )
+                        elif current != layout:
+                            raise ValueError("Camera layout or frame rate differs from the first episode")
+                        rows.append(save_recording(dataset, reader, episode, current, instruction))
+                except Exception as exc:
+                    raise ValueError(f"{episode.path}: {exc}") from exc
+                print(f"{episode.path.name}: {rows[-1]['source_to_frame']} frames", flush=True)
+        finally:
+            if dataset is not None:
+                dataset.finalize()
+        write_source_metadata(root, rows)
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(f"Output already exists: {output}")
+        root.rename(output)
+    return sum(row["source_to_frame"] for row in rows)
+
+
+def main():
+    """Require a language instruction and convert the requested recordings."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", required=True, nargs="+", type=Path,
+                        help="MCAP file(s), episode folders or recording sessions")
+    parser.add_argument("--output", required=True, type=Path, help="New LeRobot dataset directory")
+    parser.add_argument("--instruction", required=True, help="Language task for all selected episodes")
+    args = parser.parse_args()
+    instruction = args.instruction.strip()
+    if not instruction:
+        parser.error("--instruction must contain non-whitespace text")
+    try:
+        episodes = find_episodes(args.input)
+        output = args.output.expanduser().absolute()
+        count = convert(episodes, output, instruction)
+    except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(f"mcap2lerobot: {exc}", file=sys.stderr)
+        return 1
+    print(f"Saved {len(episodes)} episodes, {count} frames to {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
