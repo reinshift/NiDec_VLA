@@ -1,0 +1,105 @@
+# Paths are relative to this file. Angles are radians unless named *_deg.
+scene:
+  usd: ../assets/scene/transfer/workcell.usda
+  physics_prim: /World/PhysicsScene
+
+simulation:
+  headless: false
+  active_gpu: 0
+  realtime: true
+  physics_hz: 120
+  control_hz: 60
+  capture_hz: 30
+  settle_steps: 48
+  render_subframes: 1
+  show_cameras: true
+
+robot:
+  articulation_root_link: base_Link
+  chassis_link: chassis_Link
+  lift_joint: lift_Joint
+  # Positive lift commands raise the platform by decreasing this USD joint.
+  lift_direction: -1
+  head_joints: [head_pitch_Joint, head_yaw_Joint]
+  arms:
+    left:
+      tool_link: grasper_L_Link
+      clamp_relation: fixture:clampL
+      joints: [proximal_pitch_L_Joint, proximal_roll_L_Joint, proximal_yaw_L_Joint, elbow_L_Joint, wrist_yaw_L_Joint, wrist_pitch_L_Joint, wrist_roll_L_Joint]
+    right:
+      tool_link: grasper_R_Link
+      clamp_relation: fixture:clampR
+      joints: [proximal_pitch_R_Joint, proximal_roll_R_Joint, proximal_yaw_R_Joint, elbow_R_Joint, wrist_yaw_R_Joint, wrist_pitch_R_Joint, wrist_roll_R_Joint]
+  ready_positions_rad:
+    elbow_L_Joint: -1.6
+    elbow_R_Joint: -1.6
+    wrist_pitch_L_Joint: 0.5235987756
+    wrist_pitch_R_Joint: 0.5235987756
+    # The USD joint's +60° limit is the fully lowered head pose.
+    head_pitch_Joint: 1.0471975512
+  # Damping in joint order from shoulder to wrist for each arm.
+  arm_damping_nm_s_rad: [24, 24, 12, 12, 5, 4, 4]
+  chassis:
+    wheelbase_m: 0.388
+    track_m: 0.338
+    wheel_radius_m: 0.0605
+    wheel_damping: 4.5
+    wheel_acceleration_m_s2: 1.5
+    steering_rate_rad_s: 3.14
+    steering_lead_rad: 0.18
+    steering_limit_rad: 0.70
+    steering_slow_rad: 0.12
+    steering_stop_rad: 0.64
+
+vr:
+  grip_threshold: 0.7
+  trigger_threshold: 0.7
+  deadzone: 0.15
+  tracking_timeout_s: 0.25
+  max_pose_jump_m: 0.20
+  position_scale: 1.0
+  # OpenXR (+X right, +Y up, -Z forward) to DAM base (+X forward, +Y left, +Z up).
+  controller_to_base: [[0, 0, -1], [-1, 0, 0], [0, 1, 0]]
+  buttons: {record: B, save: Y, lock_left: X, lock_right: A}
+  axes:
+    forward: {stick: left, axis: y, sign: 1}
+    yaw: {stick: right, axis: x, sign: -1}
+    lift: {stick: right, axis: y, sign: 1}
+
+control:
+  max_base_speed_m_s: 0.20
+  max_yaw_rad_s: 0.30
+  max_lift_speed_m_s: 0.06
+  ik_damping: 0.08
+  ik_position_gain: 5.0
+  ik_rotation_gain: 4.0
+  max_joint_speed_rad_s: 1.4
+  max_joint_target_lead_rad: 0.20
+
+cameras:
+  cam_high:
+    parent_link: head_pitch_Link
+    name: TeleopHeadCamera
+    # D435 pose relative to the DAM head link. Quaternion order is w, x, y, z.
+    translation_m: [0.0578381, -0.0899318, 0.0407899]
+    quaternion_wxyz: [0.5, 0.5, -0.5, -0.5]
+    pitch_offset_deg: -8
+    # Use the same film-back and focal values as the standalone camera.
+    horizontal_aperture: 20.955
+    focal_length: 12.6453
+    clipping_m: [0.1, 10]
+    resolution: [640, 480]
+    topic: /camera/top/color/image_raw/compressed
+  cam_left_wrist:
+    relation: fixture:wristCameraL
+    resolution: [640, 480]
+    topic: /camera/left/color/image_resized/compressed
+  cam_right_wrist:
+    relation: fixture:wristCameraR
+    resolution: [640, 480]
+    topic: /camera/right/color/image_resized/compressed
+
+recording:
+  output_dir: ../recordings
+  jpeg_quality: 90
+  min_frames: 10

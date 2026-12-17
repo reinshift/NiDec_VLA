@@ -3858,7 +3858,7 @@ def Xform "World"
                 prepend references = @props/crate.usd@
             )
             {
-                double3 xformOp:translate = (-0.415, -0.35, 0.6802)
+                double3 xformOp:translate = (-0.415, -0.35, 0.7662)
                 uniform token[] xformOpOrder = ["xformOp:translate"]
             }
 
@@ -3866,7 +3866,7 @@ def Xform "World"
                 prepend references = @props/crate.usd@
             )
             {
-                double3 xformOp:translate = (0, -0.35, 0.6802)
+                double3 xformOp:translate = (0, -0.35, 0.7662)
                 uniform token[] xformOpOrder = ["xformOp:translate"]
             }
 
@@ -3874,7 +3874,7 @@ def Xform "World"
                 prepend references = @props/crate.usd@
             )
             {
-                double3 xformOp:translate = (0.415, -0.35, 0.6802)
+                double3 xformOp:translate = (0.415, -0.35, 0.7662)
                 uniform token[] xformOpOrder = ["xformOp:translate"]
             }
 
@@ -3882,7 +3882,7 @@ def Xform "World"
                 prepend references = @props/crate.usd@
             )
             {
-                double3 xformOp:translate = (0, -0.35, 0.4302)
+                double3 xformOp:translate = (0, -0.35, 0.4732)
                 uniform token[] xformOpOrder = ["xformOp:translate"]
             }
         }
@@ -3901,7 +3901,7 @@ def Xform "World"
 
             def Xform "DropSlot"
             {
-                double3 xformOp:translate = (0, -0.35, 0.4302)
+                double3 xformOp:translate = (0, -0.35, 0.4732)
                 uniform token[] xformOpOrder = ["xformOp:translate"]
             }
         }
@@ -4009,14 +4009,14 @@ def Xform "World"
     {
         def DomeLight "Ambient"
         {
-            float inputs:intensity = 420
+            float inputs:intensity = 700
         }
 
         def RectLight "Overhead1"
         {
             float inputs:exposure = 0.6
             float inputs:height = 1.25
-            float inputs:intensity = 4300
+            float inputs:intensity = 5700
             float inputs:width = 2.1
             custom bool visibleInPrimaryRay = 0
             double3 xformOp:translate = (-3.55, 0.05, 3.04)
@@ -4027,7 +4027,7 @@ def Xform "World"
         {
             float inputs:exposure = 0.6
             float inputs:height = 1.25
-            float inputs:intensity = 4300
+            float inputs:intensity = 5700
             float inputs:width = 2.1
             custom bool visibleInPrimaryRay = 0
             double3 xformOp:translate = (0, 0.05, 3.04)
@@ -4038,11 +4038,35 @@ def Xform "World"
         {
             float inputs:exposure = 0.6
             float inputs:height = 1.25
-            float inputs:intensity = 4300
+            float inputs:intensity = 5700
             float inputs:width = 2.1
             custom bool visibleInPrimaryRay = 0
             double3 xformOp:translate = (3.55, 0.05, 3.04)
             uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        def RectLight "SourceRackFill"
+        {
+            float inputs:height = 0.68
+            float inputs:intensity = 1400
+            bool inputs:normalize = 1
+            float inputs:width = 1.45
+            custom bool visibleInPrimaryRay = 0
+            float xformOp:rotateX = 77
+            double3 xformOp:translate = (-3.15, 0.9, 0.88)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
+        }
+
+        def RectLight "TargetRackFill"
+        {
+            float inputs:height = 0.68
+            float inputs:intensity = 1400
+            bool inputs:normalize = 1
+            float inputs:width = 1.45
+            custom bool visibleInPrimaryRay = 0
+            float xformOp:rotateX = -77
+            double3 xformOp:translate = (3.2, -0.9, 0.88)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateX"]
         }
     }
 
@@ -4422,6 +4446,7 @@ def Xform "World"
         vector3f physics:gravityDirection = (0, 0, -1)
         float physics:gravityMagnitude = 9.81
         custom token physxScene:broadphaseType = "MBP"
+        bool physxScene:enableCCD = 1
         custom bool physxScene:enableGPUDynamics = 0
         custom uint physxScene:timeStepsPerSecond = 120
     }

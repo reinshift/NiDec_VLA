@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/figs/workcell-cover.jpg" alt="厂房搬运仿真中的 DAM 机器人与取放箱工位" width="960"></p>
+
 # 调度箱周转训练平台
 
 机器人本体采用逐迹动力 Tron2 双臂移动版，针对厂房搬运调度箱任务，开发仿真环境搭建、VR 数据采集、模型训练部署、任务评估全流程。
@@ -11,6 +13,37 @@
 ### 2. 场景加载
 
 ### 3. 仿真 VR 数采
+
+在项目根目录启动。电脑和 PICO 连接同一局域网，在 PICO 的 XRoboToolkit 中连接电脑，开启 **Controller** 和 **Send**。
+
+```bash
+conda activate leisaac # 激活虚拟环境
+bash scripts/start_xrobotoolkit.sh # 启动 XRoboToolkit sdk 服务
+python -m teleop --config configs/teleop.yaml
+```
+
+Isaac Sim 打开厂房场景，**Robot Cameras** 窗口自动停靠在主视口下方，显示启用的相机。控制映射、速度、相机分辨率和输出目录等内容可在 [configs/teleop.yaml](configs/teleop.yaml)修改。
+
+| 输入 | 操作 |
+| --- | --- |
+| 双侧 Grip | 按当前手柄和夹具位姿标定并接管 |
+| 左、右扳机 | 分别切换左右夹具开合 |
+| 左摇杆纵向 | 底盘前进和后退 |
+| 右摇杆横向、纵向 | 底盘转向、升降 |
+| X、A | 锁定或解锁左、右臂。锁定期间暂停录制，解锁后重新标定该侧 |
+| B | 接管后开始录制。录制中再按 B 取消回合并复位 |
+| Y | 保存当前成功回合并复位 |
+| Ctrl+C | 退出，清理未保存的回合 |
+
+录制保存在 `recordings/<会话>/episode_*/`。每个回合包含 ROS 2 CDR MCAP、`metadata.yaml` 和 `simulation.json`。已启用的相机图像、机器人状态和命令按仿真步对齐。采样频率以仿真时间为准，实际每秒写入帧数取决于渲染负载。线性夹具行程以米记录在 `/clamp/*`，百分比开度另记在 `/gripper_*`。转换为 LeRobot v3 时读取 `nidec.transfer.ros2.v1` 清单，并在转换阶段追加语言指令。
+
+```bash
+# 仅检查 PICO 是否已有实时输入数据
+python -m teleop --probe-pico
+
+# 使用 GPU 无头渲染并录制 30 帧，用于相机与 MCAP 验证
+python -m teleop --smoke-frames 30 --output <out_put_dir>
+```
 
 ### 4. 模型训练
 
