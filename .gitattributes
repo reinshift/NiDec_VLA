@@ -1,0 +1,2 @@
+assets/robot/DAM_Tron2A/usd/configuration/robot_base.usd filter=lfs diff=lfs merge=lfs -text
+assets/robot/DAM_Tron2A/robot/layers/geometry.usd filter=lfs diff=lfs merge=lfs -text

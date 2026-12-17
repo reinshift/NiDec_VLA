@@ -1,0 +1,412 @@
+#usda 1.0
+(
+    defaultPrim = "DAM_Tron2A"
+    doc = "DAM Tron2A with two driven dispatch-crate fixtures from 尼得科.stp."
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "DAM_Tron2A" (
+    kind = "component"
+    prepend references = @./usd/dam_colored.usda@
+)
+{
+    custom rel fixture:clampL = </DAM_Tron2A/joints/dispatch_clamp_L_Joint>
+    custom rel fixture:clampR = </DAM_Tron2A/joints/dispatch_clamp_R_Joint>
+    custom rel fixture:wristCameraL = </DAM_Tron2A/grasper_L_Link/LeftWristCamera>
+    custom rel fixture:wristCameraR = </DAM_Tron2A/grasper_R_Link/RightWristCamera>
+
+    over "grasper_L_Link" (
+        prepend apiSchemas = ["PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.008165471, -0.0028673613, -0.09490515)
+        float3 physics:diagonalInertia = (0.0025795435, 0.0034842216, 0.0016651958)
+        prepend rel physics:filteredPairs = </DAM_Tron2A/dispatch_slide_L_Link>
+        float physics:mass = 0.921625
+        quatf physics:principalAxes = (1, 0, 0, 0)
+
+        over "visuals" (
+            active = false
+        )
+        {
+        }
+
+        over "collisions" (
+            active = false
+        )
+        {
+        }
+
+        def Xform "DispatchFixture" (
+            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/L/Fixed>
+        )
+        {
+            over "SensorBracket" (
+                active = false
+            )
+            {
+            }
+        }
+
+        def Camera "LeftWristCamera" (
+            customData = {
+                string mount = "Dispatch fixture with D405 housing. Optical pose is a simulation estimate."
+                int2 resolution = (640, 480)
+            }
+        )
+        {
+            float2 clippingRange = (0.012, 10)
+            float focalLength = 0.142321
+            float focusDistance = 0.09743716
+            float horizontalAperture = 0.20955
+            float verticalAperture = 0.1571625
+            matrix4d xformOp:transform = ( (-0.13843895266626474, 0.9903709690740474, 6.93889390390723e-18, 0), (-0.2642692520779753, -0.03694086319369548, 0.9637412178757597, 0), (0.9544613238842189, 0.1334193248440306, 0.2668386496880611, -0), (0.07300000000000001, -0.016000000000000004, -0.13599999999999998, 1.0000000000000002) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }
+
+        def Xform "LeftWristCameraMount" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DAM_Tron2A/grasper_L_Link/LeftWristCameraMount/Looks/WristAdapter>
+
+            def Xform "D405" (
+                prepend references = @./attachments/wrist_d405.usdc@
+            )
+            {
+                matrix4d xformOp:transform = ( (-0.13843895266626474, 0.9903709690740474, 6.93889390390723e-18, 0), (-0.2642692520779753, -0.03694086319369548, 0.9637412178757597, 0), (0.9544613238842189, 0.1334193248440306, 0.2668386496880611, -0), (0.07300000000000001, -0.016000000000000004, -0.13599999999999998, 1.0000000000000002) )
+                uniform token[] xformOpOrder = ["xformOp:transform"]
+
+                over "WristBracket" (
+                    active = false
+                )
+                {
+                }
+
+                over "CameraHousing"
+                {
+                    matrix4d xformOp:transform:opticalAlignment = ( (-1, 0, -1.2246467991473532e-16, 0), (0, 1, 0, 0), (1.2246467991473532e-16, 0, -1, 0), (0.009, 0, 0.0192, 1) )
+                    uniform token[] xformOpOrder = ["xformOp:transform:opticalAlignment"]
+                }
+
+                def Scope "Colliders"
+                {
+                    uniform token purpose = "guide"
+
+                    def Cube "Housing" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI"]
+                    )
+                    {
+                        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                        double size = 1
+                        float3 xformOp:scale = (0.042, 0.042, 0.023)
+                        double3 xformOp:translate = (0.009, 0, 0.007699999999999999)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                    }
+                }
+
+                def Cube "Backplate" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                    double size = 1
+                    float3 xformOp:scale = (0.042, 0.042, 0.004)
+                    double3 xformOp:translate = (0.009, 0, 0.021400000000000002)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "BackSpacer" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                    double size = 1
+                    float3 xformOp:scale = (0.018, 0.014, 0.0081)
+                    double3 xformOp:translate = (0.009, 0.011, 0.02725)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+            }
+
+            def Cube "Support" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                double size = 1
+                float3 xformOp:scale = (0.11252647, 0.02, 0.009)
+                double3 xformOp:translate = (0.04626323302289411, -0.00362385035298734, -0.1065)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def Cube "Drop" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                double size = 1
+                float3 xformOp:scale = (0.009, 0.02, 0.017660527)
+                double3 xformOp:translate = (0.09802646604578821, -0.00362385035298734, -0.11383026288120641)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Looks"
+            {
+                def Material "WristAdapter"
+                {
+                    token outputs:surface.connect = </DAM_Tron2A/grasper_L_Link/LeftWristCameraMount/Looks/WristAdapter/Surface.outputs:surface>
+
+                    def Shader "Surface"
+                    {
+                        uniform token info:id = "UsdPreviewSurface"
+                        color3f inputs:diffuseColor = (0.075, 0.11, 0.15)
+                        float inputs:metallic = 0.58
+                        float inputs:roughness = 0.42
+                        token outputs:surface
+                    }
+                }
+            }
+        }
+    }
+
+    def Xform "dispatch_slide_L_Link" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.034803577, -0.03443571, -0.121878736)
+        float3 physics:diagonalInertia = (0.00015834099, 0.000253865, 0.00012700149)
+        float physics:mass = 0.16067651
+        quatf physics:principalAxes = (1, 0, 0, 0)
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (-0.0004400014877319336, 0.1675800085067749, -0.6258900165557861, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+
+        def Xform "CarriageAssembly" (
+            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/L/Slide>
+        )
+        {
+        }
+    }
+
+    over "joints"
+    {
+        def PhysicsPrismaticJoint "dispatch_clamp_L_Joint" (
+            prepend apiSchemas = ["PhysxJointAPI", "PhysicsJointStateAPI:linear", "PhysicsDriveAPI:linear"]
+        )
+        {
+            float drive:linear:physics:damping = 75
+            float drive:linear:physics:maxForce = 90
+            float drive:linear:physics:stiffness = 14000
+            float drive:linear:physics:targetPosition = 0
+            float drive:linear:physics:targetVelocity = 0
+            uniform token drive:linear:physics:type = "force"
+            uniform token physics:axis = "Z"
+            rel physics:body0 = </DAM_Tron2A/grasper_L_Link>
+            rel physics:body1 = </DAM_Tron2A/dispatch_slide_L_Link>
+            bool physics:collisionEnabled = 0
+            quatf physics:localRot0 = (0, 1, 0, 0)
+            quatf physics:localRot1 = (0, 1, 0, 0)
+            float physics:lowerLimit = 0
+            float physics:upperLimit = 0.0135
+            float physxJoint:maxJointVelocity = 0.06
+            float state:linear:physics:position = 0
+            float state:linear:physics:velocity = 0
+        }
+
+        def PhysicsPrismaticJoint "dispatch_clamp_R_Joint" (
+            prepend apiSchemas = ["PhysxJointAPI", "PhysicsJointStateAPI:linear", "PhysicsDriveAPI:linear"]
+        )
+        {
+            float drive:linear:physics:damping = 75
+            float drive:linear:physics:maxForce = 90
+            float drive:linear:physics:stiffness = 14000
+            float drive:linear:physics:targetPosition = 0
+            float drive:linear:physics:targetVelocity = 0
+            uniform token drive:linear:physics:type = "force"
+            uniform token physics:axis = "Z"
+            rel physics:body0 = </DAM_Tron2A/grasper_R_Link>
+            rel physics:body1 = </DAM_Tron2A/dispatch_slide_R_Link>
+            bool physics:collisionEnabled = 0
+            quatf physics:localRot0 = (0, 1, 0, 0)
+            quatf physics:localRot1 = (0, 1, 0, 0)
+            float physics:lowerLimit = 0
+            float physics:upperLimit = 0.0135
+            float physxJoint:maxJointVelocity = 0.06
+            float state:linear:physics:position = 0
+            float state:linear:physics:velocity = 0
+        }
+    }
+
+    over "grasper_R_Link" (
+        prepend apiSchemas = ["PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.008236087, 0.0029411288, -0.09482908)
+        float3 physics:diagonalInertia = (0.0025871512, 0.0034916278, 0.0016689791)
+        prepend rel physics:filteredPairs = </DAM_Tron2A/dispatch_slide_R_Link>
+        float physics:mass = 0.92404735
+        quatf physics:principalAxes = (1, 0, 0, 0)
+
+        over "visuals" (
+            active = false
+        )
+        {
+        }
+
+        over "collisions" (
+            active = false
+        )
+        {
+        }
+
+        def Xform "DispatchFixture" (
+            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/R/Fixed>
+        )
+        {
+            over "SensorBracket" (
+                active = false
+            )
+            {
+            }
+        }
+
+        def Camera "RightWristCamera" (
+            customData = {
+                string mount = "Dispatch fixture with D405 housing. Optical pose is a simulation estimate."
+                int2 resolution = (640, 480)
+            }
+        )
+        {
+            float2 clippingRange = (0.012, 10)
+            float focalLength = 0.142559
+            float focusDistance = 0.09743716
+            float horizontalAperture = 0.20955
+            float verticalAperture = 0.1571625
+            matrix4d xformOp:transform = ( (0.13843895266626474, 0.9903709690740474, -6.93889390390723e-18, 0), (-0.2642692520779753, 0.03694086319369548, 0.9637412178757597, -0), (0.9544613238842189, -0.1334193248440306, 0.2668386496880611, 0), (0.07300000000000001, 0.016000000000000004, -0.13599999999999998, 1.0000000000000002) )
+            uniform token[] xformOpOrder = ["xformOp:transform"]
+        }
+
+        def Xform "RightWristCameraMount" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DAM_Tron2A/grasper_R_Link/RightWristCameraMount/Looks/WristAdapter>
+
+            def Xform "D405" (
+                prepend references = @./attachments/wrist_d405.usdc@
+            )
+            {
+                matrix4d xformOp:transform = ( (0.13843895266626474, 0.9903709690740474, -6.93889390390723e-18, 0), (-0.2642692520779753, 0.03694086319369548, 0.9637412178757597, -0), (0.9544613238842189, -0.1334193248440306, 0.2668386496880611, 0), (0.07300000000000001, 0.016000000000000004, -0.13599999999999998, 1.0000000000000002) )
+                uniform token[] xformOpOrder = ["xformOp:transform"]
+
+                over "WristBracket" (
+                    active = false
+                )
+                {
+                }
+
+                over "CameraHousing"
+                {
+                    matrix4d xformOp:transform:opticalAlignment = ( (-1, 0, -1.2246467991473532e-16, 0), (0, 1, 0, 0), (1.2246467991473532e-16, 0, -1, 0), (0.009, 0, 0.0192, 1) )
+                    uniform token[] xformOpOrder = ["xformOp:transform:opticalAlignment"]
+                }
+
+                def Scope "Colliders"
+                {
+                    uniform token purpose = "guide"
+
+                    def Cube "Housing" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI"]
+                    )
+                    {
+                        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                        double size = 1
+                        float3 xformOp:scale = (0.042, 0.042, 0.023)
+                        double3 xformOp:translate = (0.009, 0, 0.007699999999999999)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                    }
+                }
+
+                def Cube "Backplate" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                    double size = 1
+                    float3 xformOp:scale = (0.042, 0.042, 0.004)
+                    double3 xformOp:translate = (0.009, 0, 0.021400000000000002)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+
+                def Cube "BackSpacer" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI"]
+                )
+                {
+                    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                    double size = 1
+                    float3 xformOp:scale = (0.018, 0.014, 0.0081)
+                    double3 xformOp:translate = (0.009, 0.011, 0.02725)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                }
+            }
+
+            def Cube "Support" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                double size = 1
+                float3 xformOp:scale = (0.11501837, 0.02, 0.009)
+                double3 xformOp:translate = (0.0475091835968905, 0.02145052779632019, -0.1065)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def Cube "Drop" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+                double size = 1
+                float3 xformOp:scale = (0.009, 0.02, 0.017660527)
+                double3 xformOp:translate = (0.10051836719378099, 0.02145052779632019, -0.11383026288120641)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+            }
+
+            def "Looks"
+            {
+                def Material "WristAdapter"
+                {
+                    token outputs:surface.connect = </DAM_Tron2A/grasper_R_Link/RightWristCameraMount/Looks/WristAdapter/Surface.outputs:surface>
+
+                    def Shader "Surface"
+                    {
+                        uniform token info:id = "UsdPreviewSurface"
+                        color3f inputs:diffuseColor = (0.075, 0.11, 0.15)
+                        float inputs:metallic = 0.58
+                        float inputs:roughness = 0.42
+                        token outputs:surface
+                    }
+                }
+            }
+        }
+    }
+
+    def Xform "dispatch_slide_R_Link" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        point3f physics:centerOfMass = (-0.03480388, 0.03443572, -0.12187872)
+        float3 physics:diagonalInertia = (0.00015834047, 0.0002538658, 0.00012700251)
+        float physics:mass = 0.16067475
+        quatf physics:principalAxes = (1, 0, 0, 0)
+        matrix4d xformOp:transform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (-0.0004400014877319336, -0.1675800085067749, -0.6258900165557861, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+
+        def Xform "CarriageAssembly" (
+            prepend references = @dispatch_fixture_geometry.usdc@</DispatchFixtures/R/Slide>
+        )
+        {
+        }
+    }
+}
