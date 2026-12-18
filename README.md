@@ -12,7 +12,9 @@
 
 ### 2. 场景加载
 
-### 3. 仿真 VR 数采
+### 3. 数据采集
+
+#### VR 数采
 
 VR 设备以 PICO 为例，电脑和 PICO 连接同一局域网，在 PICO 的 XRoboToolkit 中连接电脑，开启 **Controller** 和 **Send**，同时在项目根目录启动如下脚本。
 
@@ -37,13 +39,43 @@ Isaac Sim 打开厂房场景，**Robot Cameras** 窗口自动停靠在主视口�
 
 录制保存在 `results/recordings/<会话>/episode_*/`。每个回合包含 ROS 2 CDR MCAP、`metadata.yaml` 和 `simulation.json`。已启用的相机图像、机器人状态和命令按仿真步对齐。采样频率以仿真时间为准，实际每秒写入帧数取决于渲染负载。线性夹具行程以米记录在 `/clamp/*`，百分比开度另记在 `/gripper_*`。转换为 LeRobot v3 时读取 `nidec.transfer.ros2.v1` 清单，并在转换阶段追加语言指令。
 
+<details>
+<summary>PICO 连通性与 MCAP 录制验证</summary>
+
 ```bash
 # 仅检查 PICO 是否已有实时输入数据
 python -m teleop --probe-pico
 
 # 使用 GPU 无头渲染并录制 30 帧，用于相机与 MCAP 验证
-python -m teleop --smoke-frames 30 --output <out_put_dir>
+python -m teleop --smoke-frames 30 --output results/recordings/smoke
 ```
+
+</details>
+
+#### 自动脚本数采
+
+随机采样第二层箱子位置和底盘初始位姿，通过 IK 与关节空间规划生成双臂抓取轨迹。仅保存通过 5 秒稳定悬停验证的样本，MCAP 录制范围为 `pregrasp` 到 `lift` 结束，参数见 [configs/auto_grasp.yaml](configs/auto_grasp.yaml)。
+
+```bash
+conda activate leisaac
+python scripts/auto_grasp --episodes 10 --max-attempts 10 --seed 42 --no-video
+```
+
+`--episodes` 为目标成功回合数，`--max-attempts` 为最大尝试次数（默认每个目标回合 4 次），`--seed` 控制随机采样，`--no-video` 跳过第三人称预览视频。结果保存在 `results/recordings/auto_grasp/`，每次运行生成 `batch_summary.json` 统计成功率。
+
+<details>
+<summary>单条预览与 Rerun 查看</summary>
+
+```bash
+# 打开 Isaac Sim 窗口，并生成一条抓取预览视频
+python scripts/auto_grasp --episodes 1 --gui
+
+# 使用 standalone 的 Rerun 0.45.0 直接查看 MCAP
+session="results/recordings/auto_grasp/<会话目录>"
+../Embodi_Forge-standalone/external/rerun/rerun --new "$session"/episode_*/*.mcap
+```
+
+</details>
 
 #### MCAP 转 LeRobot v3
 
@@ -67,11 +99,20 @@ git submodule update --init thirdparty/FluxVLA
 
 在 [训练配置](configs/fluxvla/transfer.yaml) 设置数据、权重目录和训练参数。已有 PyTorch PI0.5 权重时，将 `checkpoint_dir` 指向同时包含 `model.safetensors` 和 tokenizer 文件的目录。需要下载时可使用 FluxVLA 发布的 `pi05_base`。 [PI0.5 基础权重](https://huggingface.co/limxdynamics/FluxVLAEngine/tree/main/pi05_base)
 
+<details>
+<summary>下载基础权重并检查训练配置</summary>
+
 ```bash
 conda activate fluxvla
 hf download limxdynamics/FluxVLAEngine --include 'pi05_base/*' \
   --local-dir results/fluxvla/weights
 scripts/train_fluxvla --check
+```
+
+</details>
+
+```bash
+conda activate fluxvla
 scripts/train_fluxvla --name transfer-smoke
 ```
 

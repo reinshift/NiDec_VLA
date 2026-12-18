@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""Build configurable rack variants and check the gripper's swept clearance."""
+
+import argparse
+from dataclasses import dataclass
+from functools import lru_cache
+import json
+from pathlib import Path
+
+import numpy as np
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, Vt
+from scipy.spatial.transform import Rotation
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCENE = ROOT / "assets/scene/transfer"
+PROPS = SCENE / "props"
+RESULTS = ROOT / "results/rack_designs"
+BOX_SIZE = np.array([0.400, 0.297, 0.141])
+TOOL_Z = 0.304
+TOOL_Y = -0.025
+OPEN_SPREAD = 0.277
+GRIP_SPREAD = 0.229
+
+
+@dataclass
+class Cuboid:
+    """A solid rectangular component in a frame or tray coordinate system."""
+
+    name: str
+    center: tuple
+    size: tuple
+    material: str = "Light_gray_rack_frame"
+
+    @property
+    def bounds(self):
+        """Return the two corners of this cuboid's aligned bounds."""
+        return np.array(self.center) + np.array([-0.5, 0.5])[:, None] * self.size
+
+
+class Rack:
+    """Geometry checkpoints and placement poses for one rack configuration."""
+
+    def __init__(self, common, spec):
+        """Resolve configured dimensions and generate the structural pieces.
+
+        Args:
+            common: Shared rack and clearance dimensions.
+            spec: One flat or tilted rack's configuration.
+        """
+        self.common = common
+        self.spec = spec
+        self.width, self.depth = common["footprint_m"]
+        self.angle = spec["angle_deg"]
+        if not 0 <= self.angle <= 60:
+            raise ValueError("Supported shelf angles are 0–60 degrees")
+        if spec["slots"] not in (2, 3) or not 2 <= spec["levels"] <= 4:
+            raise ValueError("Rack designs require 2–3 slots and 2–4 levels")
+        self.rotation = Rotation.from_euler("x", self.angle, degrees=True)
+        self.pitch = (spec["net_height_m"] + common["beam_depth_m"]
+                      if "net_height_m" in spec else spec.get("vertical_pitch_m", 0.0))
+        self.tray_depth = spec["tray_depth_m"] / np.cos(np.deg2rad(self.angle))
+        self.box = BOX_SIZE.copy()
+        self.box_y = common["front_stop_depth_m"] + common["box_front_gap_m"] + self.box[1] / 2
+        self.slots = (np.arange(spec["slots"]) - (spec["slots"] - 1) / 2) * spec["slot_pitch_m"]
+        self.origins = np.array([
+            [0, -self.depth / 2 + 0.025,
+             spec["first_surface_m"] + i * self.pitch]
+            for i in range(spec["levels"])
+        ])
+        rear_y, rear_z = self.rotation.apply([0, self.tray_depth, 0])[1:]
+        self.height = max(common["minimum_frame_height_m"], self.origins[-1, 2] + rear_z + 0.075)
+        if self.origins[-1, 1] + rear_y > self.depth / 2 - 0.023:
+            raise ValueError("The highest tray exceeds the rack footprint")
+        if self.box_y + self.box[1] / 2 > self.tray_depth - 0.02:
+            raise ValueError("The tray is too shallow for the box and rear stop")
+        if max(abs(self.slots)) + self.box[0] / 2 > self.width / 2 - 0.025:
+            raise ValueError("The box slots exceed the tray width")
+        self.rotations = [self.rotation] * len(self.origins)
+        self.tier_slots = [self.slots] * len(self.origins)
+        self.trays = [self._tray_parts(self.width)] * len(self.origins)
+        self.frame = self._frame_parts()
+
+    @property
+    def capacity(self):
+        """Return the number of supported tote positions."""
+        return sum(len(slots) for slots in self.tier_slots)
+
+    def _tray_parts(self, width):
+        """Model the tray deck, bearing beams, and retaining stops."""
+        depth = self.tray_depth
+        beam = self.common["beam_depth_m"]
+        stop_h = self.common["front_stop_height_m"]
+        stop_d = self.common["front_stop_depth_m"]
+        parts = [
+            Cuboid("Deck", (0, depth / 2, -0.0035), (width, depth, 0.007), "Satin_galvanized_trays"),
+            Cuboid("FrontBeam", (0, 0.023, -beam / 2 - 0.0035), (width - 0.092, 0.046, beam - 0.007)),
+            Cuboid("RearBeam", (0, depth - 0.023, -beam / 2 - 0.0035), (width - 0.092, 0.046, beam - 0.007)),
+            Cuboid("FrontStop", (0, stop_d / 2, stop_h / 2), (width, stop_d, stop_h), "RetentionRail"),
+            Cuboid("RearStop", (0, depth - 0.006, 0.010), (width, 0.012, 0.020)),
+        ]
+        for side, x in enumerate((-width / 2 + 0.023, width / 2 - 0.023)):
+            parts.append(Cuboid(f"SideBeam{side}", (x, depth / 2, -beam / 2 - 0.0035),
+                                (0.046, depth, beam - 0.007)))
+            parts.append(Cuboid(f"SideStop{side}", (x * 1.018, depth / 2, 0.0075), (0.010, depth, 0.015)))
+        for index, x in enumerate((-width / 4, width / 4)):
+            parts.append(Cuboid(f"Stiffener{index}", (x, depth / 2, -0.019), (0.028, depth - 0.046, 0.024)))
+        return parts
+
+    def _frame_parts(self):
+        """Build four uprights with a recessed front pair for the grippers."""
+        width, depth = self.width, self.depth
+        post_y = depth / 2 - 0.025
+        front_post_y = -depth / 2 + self.common["front_post_setback_m"]
+        front_height = max(self.common["minimum_frame_height_m"] - 0.20,
+                           self.origins[-1, 2] + (front_post_y - self.origins[-1, 1])
+                           * np.tan(np.deg2rad(self.angle)) + 0.075)
+        parts = []
+        for index, x in enumerate((-width / 2 + 0.023, width / 2 - 0.023)):
+            parts.extend([
+                Cuboid(f"BaseRail{index}", (x, 0, 0.126), (0.046, depth, 0.042)),
+                Cuboid(f"RearPost{index}", (x, post_y, (self.height + 0.105) / 2),
+                       (0.046, 0.050, self.height - 0.105)),
+                Cuboid(f"FrontPost{index}", (x, front_post_y, (front_height + 0.105) / 2),
+                       (0.046, 0.050, front_height - 0.105)),
+            ])
+        for level, origin in enumerate(self.origins):
+            rear = origin + self.rotation.apply([0, self.tray_depth - 0.023, -0.027])
+            length = post_y - rear[1] + 0.025
+            supports = (-width / 2 + 0.023, width / 2 - 0.023)
+            for index, x in enumerate(supports):
+                parts.append(Cuboid(f"Cantilever{index}_{level}", (x, rear[1] + length / 2, rear[2]),
+                                    (0.040, length, 0.040)))
+        parts.extend([
+            Cuboid("BaseRearCrossbar", (0, post_y, 0.126), (width - 0.092, 0.050, 0.042)),
+            Cuboid("RearTopCrossbar", (0, post_y, self.height - 0.025), (width - 0.092, 0.050, 0.050)),
+        ])
+        for level, origin in enumerate(self.origins):
+            rear_z = (origin + self.rotation.apply([0, self.tray_depth - 0.023, -0.027]))[2]
+            parts.append(Cuboid(f"RearCrossbar{level}", (0, post_y, rear_z),
+                                (width - 0.092, 0.050, 0.040)))
+        return parts
+
+    def box_pose(self, level, slot):
+        """Return the rack-local base position and orientation of a loaded tote."""
+        rotation = self.rotations[level]
+        position = self.origins[level] + rotation.apply([slot, self.box_y, 0.0002])
+        return position, rotation
+
+
+def aligned_bounds(bounds, rotation, offset):
+    """Transform all corners of an AABB and return conservative aligned bounds."""
+    corners = np.array(np.meshgrid(*bounds.T)).reshape(3, -1).T
+    corners = rotation.apply(corners) + offset
+    return np.array([corners.min(axis=0), corners.max(axis=0)])
+
+
+def axis_clearance(first, second):
+    """Return a conservative signed axis separation between two aligned boxes."""
+    return float(np.max(np.maximum(second[0] - first[1], first[0] - second[1])))
+
+
+def frame_clearances(bounds, offsets, rotation, origin, frame_bounds):
+    """Check a translated part against static structure in world coordinates.
+
+    Short continuous subsegments avoid inflating a diagonal withdrawal into
+    one large world-aligned box. Each subsegment still encloses its full sweep.
+    """
+    start, end = rotation.apply(offsets) + origin
+    steps = max(1, int(np.ceil(np.linalg.norm(end - start) / 0.005)))
+    centers = np.linspace(start, end, steps + 1)
+    initial = aligned_bounds(bounds, rotation, np.zeros(3))
+    lows = initial[0] + np.minimum(centers[:-1], centers[1:])
+    highs = initial[1] + np.maximum(centers[:-1], centers[1:])
+    gaps = np.maximum(frame_bounds[None, :, 0] - highs[:, None], lows[:, None] - frame_bounds[None, :, 1])
+    return gaps.max(axis=-1).min(axis=0)
+
+
+@lru_cache(maxsize=1)
+def original_rack_size():
+    """Measure the original rack footprint used by the inherited caster assembly."""
+    stage = Usd.Stage.Open(str(PROPS / "rack.usd"))
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+    size = cache.ComputeWorldBound(stage.GetDefaultPrim()).ComputeAlignedRange().GetSize()
+    return tuple(round(float(value), 6) for value in tuple(size)[:2])
+
+
+def caster_offset(center, footprint):
+    """Move a corner caster without scaling its physical wheel or mount."""
+    delta = (np.array(footprint) - original_rack_size()) / 2
+    return np.r_[np.sign(np.asarray(center)[:2]) * delta, 0.0]
+
+
+@lru_cache(maxsize=8)
+def caster_collision_parts(footprint):
+    """Measure the retained wheel and caster collision shapes at their new positions."""
+    stage = Usd.Stage.Open(str(PROPS / "rack.usd"))
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+    parts = []
+    for prim in stage.GetDefaultPrim().GetChild("Colliders").GetChildren():
+        if prim.GetName().startswith(("Caster", "Wheel")):
+            bounds = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+            center = np.array(bounds.GetMidpoint())
+            parts.append(Cuboid(prim.GetName(), tuple(center + caster_offset(center, footprint)), tuple(bounds.GetSize())))
+    return tuple(parts)
+
+
+def tool_bounds():
+    """Measure the actual fixture, slide, wrist and camera meshes from USD."""
+    stage = Usd.Stage.Open(str(ROOT / "assets/robot/DAM_Tron2A/robot/robot.usda"))
+    robot = stage.GetDefaultPrim()
+    transforms = UsdGeom.XformCache()
+    bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+    turn = Rotation.from_euler("z", 90, degrees=True)
+    result = []
+    for side, sign in (("L", -1), ("R", 1)):
+        tool = robot.GetChild(f"grasper_{side}_Link")
+        slide = robot.GetChild(f"dispatch_slide_{side}_Link")
+        wrist = robot.GetChild(f"wrist_roll_{side}_Link")
+        inverse = transforms.GetLocalToWorldTransform(tool).GetInverse()
+        for parent in (tool, slide, wrist.GetChild("visuals"), wrist.GetChild("LowerWristCameraMount")):
+            for prim in Usd.PrimRange(parent):
+                if not prim.IsA(UsdGeom.Gprim) or UsdGeom.Imageable(prim).ComputeVisibility() == "invisible":
+                    continue
+                if any(part in str(prim.GetPath()) for part in ("/Colliders/", "/collisions/")):
+                    continue
+                box = bounds.ComputeLocalBound(prim)
+                box.Transform(transforms.GetLocalToWorldTransform(prim.GetParent()) * inverse)
+                box = box.ComputeAlignedRange()
+                local = aligned_bounds(np.array([list(box.GetMin()), list(box.GetMax())]), turn, np.zeros(3))
+                if parent == slide:
+                    local[0, 2] -= 0.0135  # Include the entire closing stroke.
+                result.append((sign, f"{side}/{prim.GetName()}", local))
+    if len(result) < 20:
+        raise ValueError("Unable to measure both complete grippers")
+    return result
+
+
+def validate_clearance(rack, tools):
+    """Check continuous straight paths for all occupied slots using swept bounds.
+
+    The approach, lateral alignment, lift and withdrawal are expressed in
+    tray coordinates. Other tiers, neighboring totes and frame members are
+    evaluated as solid obstacles. Intended grasp and resting support contacts
+    with the selected tote are excluded from this geometric check.
+    """
+    tool_min = (float("inf"), "")
+    payload_min = (float("inf"), "")
+    box_half = rack.box / 2
+    lift = rack.common["lift_clearance_m"]
+    withdrawn_y = -box_half[1] - rack.common["withdrawal_margin_m"]
+    extension = (BOX_SIZE[0] - rack.box[0]) / 2
+    fixed_parts = [*rack.frame, *caster_collision_parts((rack.width, rack.depth))]
+    frame_bounds = np.array([part.bounds for part in fixed_parts])
+    for level, origin in enumerate(rack.origins):
+        rotation = rack.rotations[level]
+        inv = rotation.inv()
+        for slot in rack.tier_slots[level]:
+            obstacles = []
+            for other_level, other_origin in enumerate(rack.origins):
+                shift = inv.apply(other_origin - origin)
+                relative = inv * rack.rotations[other_level]
+                obstacles.extend((f"Tier{other_level + 1}/{part.name}", aligned_bounds(part.bounds, relative, shift))
+                                 for part in rack.trays[other_level])
+                for other_slot in rack.tier_slots[other_level]:
+                    if other_level == level and other_slot == slot:
+                        continue
+                    ctr = np.array([other_slot, rack.box_y, box_half[2]])
+                    box = aligned_bounds(np.array([ctr - box_half, ctr + box_half]), relative, shift)
+                    obstacles.append((f"Tier{other_level + 1}/Box{other_slot:+.3f}", box))
+            y = rack.box_y + TOOL_Y
+            poses = [(OPEN_SPREAD, -0.40, 0), (OPEN_SPREAD, y, 0),
+                     (GRIP_SPREAD, y, 0), (GRIP_SPREAD, y, lift), (GRIP_SPREAD, withdrawn_y + TOOL_Y, lift)]
+            for sign, name, bounds in tools:
+                for start, end in zip(poses[:-1], poses[1:]):
+                    offsets = np.array([[slot + sign * (span - extension), py, TOOL_Z + pz] for span, py, pz in (start, end)])
+                    swept = np.array([bounds[0] + offsets.min(axis=0), bounds[1] + offsets.max(axis=0)])
+                    for target, solid in obstacles:
+                        gap = axis_clearance(swept, solid)
+                        if gap < tool_min[0]:
+                            tool_min = (gap, f"Tier{level + 1}/{name} vs {target}")
+                    gaps = frame_clearances(bounds, offsets, rotation, origin, frame_bounds)
+                    for part, gap in zip(fixed_parts, gaps):
+                        if gap < tool_min[0]:
+                            tool_min = (gap, f"Tier{level + 1}/{name} vs {part.name}")
+                    floor_gap = aligned_bounds(bounds, rotation, origin)[0, 2] + rotation.apply(offsets)[:, 2].min()
+                    if floor_gap < tool_min[0]:
+                        tool_min = (floor_gap, f"Tier{level + 1}/{name} vs floor")
+            ctr = np.array([slot, rack.box_y, box_half[2] + lift])
+            end = ctr.copy()
+            end[1] = withdrawn_y
+            swept = np.array([np.minimum(ctr, end) - box_half, np.maximum(ctr, end) + box_half])
+            for target, solid in obstacles:
+                gap = axis_clearance(swept, solid)
+                if gap < payload_min[0]:
+                    payload_min = (gap, f"Tier{level + 1}/payload vs {target}")
+            gaps = frame_clearances(np.array([-box_half, box_half]), np.array([ctr, end]),
+                                    rotation, origin, frame_bounds)
+            for part, gap in zip(fixed_parts, gaps):
+                if gap < payload_min[0]:
+                    payload_min = (gap, f"Tier{level + 1}/payload vs {part.name}")
+            floor_gap = (aligned_bounds(np.array([-box_half, box_half]), rotation, origin)[0, 2]
+                         + rotation.apply([ctr, end])[:, 2].min())
+            if floor_gap < payload_min[0]:
+                payload_min = (floor_gap, f"Tier{level + 1}/payload vs floor")
+    return tool_min, payload_min
+
+
+def vertical_access(rack, tools):
+    """Measure the unobstructed vertical projection of both open grippers.
+
+    The test projects every part of the tool, including the wrist and camera,
+    to XY at the grasp pose (from open spread to clamped). Any other solid
+    above its lowest point must lie outside that projected footprint.
+    """
+    solids = [(part.name, part.bounds, None) for part in rack.frame]
+    half = rack.box / 2
+    for level, (origin, rotation) in enumerate(zip(rack.origins, rack.rotations)):
+        solids.extend((f"Tray{level}/{part.name}", aligned_bounds(part.bounds, rotation, origin), ("tray", level))
+                      for part in rack.trays[level])
+        for slot in rack.tier_slots[level]:
+            center = np.array([slot, rack.box_y, half[2]])
+            solids.append((f"Tray{level}/Box{slot:+.3f}",
+                           aligned_bounds(np.array([center - half, center + half]), rotation, origin), (level, slot)))
+    minimum = (float("inf"), "")
+    extension = (BOX_SIZE[0] - rack.box[0]) / 2
+    for level, (origin, rotation) in enumerate(zip(rack.origins, rack.rotations)):
+        for slot in rack.tier_slots[level]:
+            for sign, name, bounds in tools:
+                offsets = np.array([[slot + sign * (spread - extension), rack.box_y + TOOL_Y, TOOL_Z]
+                                    for spread in (OPEN_SPREAD, GRIP_SPREAD)])
+                swept = np.array([bounds[0] + offsets.min(axis=0), bounds[1] + offsets.max(axis=0)])
+                part = aligned_bounds(swept, rotation, origin)
+                for target, solid, identity in solids:
+                    if identity in ((level, slot), ("tray", level)) or solid[1, 2] <= part[0, 2] + 1e-6:
+                        continue
+                    gap = axis_clearance(part[:, :2], solid[:, :2])
+                    if gap < minimum[0]:
+                        minimum = (gap, f"Tray{level}/{name} vs {target}")
+    return minimum
+
+
+def set_transform(prim, position, orientation):
+    """Set translation and normalized quaternion, preserving the asset scale."""
+    xform = UsdGeom.Xformable(prim)
+    translate = prim.GetAttribute("xformOp:translate")
+    if not translate:
+        translate = xform.AddTranslateOp().GetAttr()
+    orient = prim.GetAttribute("xformOp:orient")
+    if not orient:
+        orient = xform.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).GetAttr()
+    q = orientation.as_quat()
+    translate.Set(Gf.Vec3d(*position))
+    orient.Set(Gf.Quatd(float(q[3]), Gf.Vec3d(*q[:3])))
+    xform.SetXformOpOrder([UsdGeom.XformOp(translate), UsdGeom.XformOp(orient)])
+
+
+def add_cuboid(stage, path, part, root):
+    """Author one visible collision cuboid with the existing rack materials."""
+    cube = UsdGeom.Cube.Define(stage, path)
+    cube.CreateSizeAttr(1.0)
+    cube.AddTranslateOp().Set(Gf.Vec3d(*part.center))
+    cube.AddScaleOp().Set(Gf.Vec3f(*part.size))
+    prim = cube.GetPrim()
+    UsdPhysics.CollisionAPI.Apply(prim)
+    binding = UsdShade.MaterialBindingAPI.Apply(prim)
+    binding.Bind(UsdShade.Material.Get(stage, f"{root}/_materials/{part.material}"))
+    binding.Bind(UsdShade.Material.Get(stage, f"{root}/PhysicsMaterial"), materialPurpose="physics")
+
+
+def write_rack(name, rack):
+    """Export a static USD rack while retaining the original casters/materials."""
+    path = PROPS / f"rack_{name}.usda"
+    layer = Sdf.Layer.CreateAnonymous()
+    stage = Usd.Stage.Open(layer)
+    UsdGeom.SetStageMetersPerUnit(stage, 1)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    root = UsdGeom.Xform.Define(stage, "/DispatchRack").GetPrim()
+    stage.SetDefaultPrim(root)
+    root.GetReferences().AddReference(str(PROPS / "rack.usd"))
+    for child in ("Frame", "Shelf01", "Shelf02", "Shelf03", "Shelf04"):
+        root.GetChild(child).SetActive(False)
+    for prim in list(root.GetChild("Colliders").GetChildren()):
+        if prim.GetName().startswith(("Shelf", "Upright", "TopRail")):
+            prim.SetActive(False)
+        elif prim.GetName().startswith(("Caster", "Wheel")):
+            position = prim.GetAttribute("xformOp:translate")
+            center = np.array(position.Get())
+            position.Set(Gf.Vec3d(*(center + caster_offset(center, (rack.width, rack.depth)))))
+    original_bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+    for caster in root.GetChild("Casters").GetChildren():
+        center = original_bounds.ComputeWorldBound(caster).ComputeAlignedRange().GetMidpoint()
+        offset = caster_offset(center, (rack.width, rack.depth))
+        UsdGeom.Xformable(caster).AddTranslateOp().Set(Gf.Vec3d(*offset))
+    rail = UsdShade.Material.Define(stage, "/DispatchRack/_materials/RetentionRail")
+    shader = UsdShade.Shader.Define(stage, "/DispatchRack/_materials/RetentionRail/Surface")
+    shader.CreateIdAttr("UsdPreviewSurface")
+    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.82, 0.53, 0.10))
+    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.42)
+    rail.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+    root.CreateAttribute("rack:shelfSurfaceHeights", Sdf.ValueTypeNames.DoubleArray, custom=True).Set(Vt.DoubleArray(rack.origins[:, 2]))
+    root.CreateAttribute("rack:angleDeg", Sdf.ValueTypeNames.Double, custom=True).Set(rack.angle)
+    root.CreateAttribute("rack:frontRowCapacity", Sdf.ValueTypeNames.Int, custom=True).Set(rack.capacity)
+    UsdGeom.Xform.Define(stage, "/DispatchRack/Structure")
+    for part in rack.frame:
+        add_cuboid(stage, f"/DispatchRack/Structure/{part.name}", part, root.GetPath())
+    for index, origin in enumerate(rack.origins):
+        base = f"/DispatchRack/Tray{index + 1:02d}"
+        tray = UsdGeom.Xform.Define(stage, base).GetPrim()
+        set_transform(tray, origin, rack.rotations[index])
+        for part in rack.trays[index]:
+            add_cuboid(stage, f"{base}/{part.name}", part, root.GetPath())
+    if not layer.Export(str(path)):
+        raise RuntimeError(f"Cannot save {path}")
+    # Resolve the portable reference from the exported layer's directory.
+    exported = Usd.Stage.Open(str(path))
+    exported.GetDefaultPrim().GetReferences().ClearReferences()
+    exported.GetDefaultPrim().GetReferences().AddReference("rack.usd")
+    exported.GetRootLayer().Save()
+    return path
+
+
+def write_preview(name, rack, asset):
+    """Compose a full-capacity rack preview USD without adding a workcell scene."""
+    folder = RESULTS / "preview_usd"
+    folder.mkdir(parents=True, exist_ok=True)
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 1)
+    rack_prim = UsdGeom.Xform.Define(stage, "/Rack").GetPrim()
+    rack_prim.GetReferences().AddReference(str(asset))
+    for level in range(len(rack.origins)):
+        for index, slot in enumerate(rack.tier_slots[level]):
+            crate = UsdGeom.Xform.Define(stage, f"/Crate_{level}_{index}").GetPrim()
+            crate.GetReferences().AddReference(str(PROPS / "crate.usd"))
+            set_transform(crate, *rack.box_pose(level, slot))
+    stage.GetRootLayer().Export(str(folder / f"{name}.usda"))
+
+
+def station_footprints(stage):
+    """Read the current source and target rack bounds before replacing assets."""
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+    result = {}
+    for name in ("Source", "Target"):
+        rack = stage.GetPrimAtPath(f"/World/Stations/{name}/Rack")
+        bounds = cache.ComputeWorldBound(rack).ComputeAlignedRange()
+        result[name] = np.array([list(bounds.GetMin()), list(bounds.GetMax())])[:, :2]
+    return result
+
+
+def adjust_station_positions(stage, rack, old_footprints):
+    """Keep each aisle-facing rack edge fixed and resize its floor markings."""
+    for name, label in (("Source", "A"), ("Target", "B")):
+        station = stage.GetPrimAtPath(f"/World/Stations/{name}")
+        previous_depth = np.diff(old_footprints[name][:, 1])[0]
+        local_y = UsdGeom.XformCache().GetLocalToWorldTransform(station).TransformDir(Gf.Vec3d(0, 1, 0))
+        translation = station.GetAttribute("xformOp:translate")
+        position = translation.Get() + local_y * float((rack.depth - previous_depth) / 2)
+        translation.Set(position)
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                x = position[0] + sx * (rack.width / 2 + 0.095)
+                y = position[1] + sy * (rack.depth / 2 + 0.125)
+                tag = f"/World/Markings/{label}_{int(sx > 0)}{int(sy > 0)}"
+                for suffix, center in (("X", (x - sx * 0.10, y, 0.001)),
+                                       ("Y", (x, y - sy * 0.10, 0.001))):
+                    stage.GetPrimAtPath(f"{tag}_{suffix}").GetAttribute("xformOp:translate").Set(Gf.Vec3d(*center))
+
+
+def update_navigation_map(stage, old_footprints):
+    """Release cells formerly occupied by racks while retaining other obstacles."""
+    from PIL import Image
+
+    metadata = yaml.safe_load((SCENE / "map.yaml").read_text())
+    path = SCENE / metadata["image"]
+    pixels = np.array(Image.open(path))
+    margin = 1e-8
+    resolution = float(metadata["resolution"])
+    x = metadata["origin"][0] + np.arange(pixels.shape[1]) * resolution
+    y = metadata["origin"][1] + np.arange(pixels.shape[0] - 1, -1, -1) * resolution
+
+    def mask(bounds):
+        return ((x[None, :] < bounds[1, 0] - margin) & (x[None, :] + resolution > bounds[0, 0] + margin)
+                & (y[:, None] < bounds[1, 1] - margin) & (y[:, None] + resolution > bounds[0, 1] + margin))
+
+    old = np.logical_or.reduce([mask(bounds) for bounds in old_footprints.values()])
+    new = np.logical_or.reduce([mask(bounds) for bounds in station_footprints(stage).values()])
+    protected = np.zeros(pixels.shape, dtype=bool)
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+    for group in ("Room", "Equipment"):
+        for prim in Usd.PrimRange(stage.GetPrimAtPath(f"/World/{group}")):
+            if not prim.HasAPI(UsdPhysics.CollisionAPI) or prim.GetName() == "Floor":
+                continue
+            bounds = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+            if not bounds.IsEmpty() and bounds.GetMin()[2] < 1.6:
+                protected |= mask(np.array([list(bounds.GetMin()), list(bounds.GetMax())])[:, :2])
+    protected[[0, -1], :] = True
+    protected[:, [0, -1]] = True
+    pixels[old & ~new & ~protected] = 254
+    pixels[new] = 0
+    Image.fromarray(pixels).save(path)
+
+
+def author_scene_variants(racks, default, old_footprints):
+    """Author one rack-design variant set on both stations in the existing scene."""
+    stage = Usd.Stage.Open(str(SCENE / "workcell.usda"))
+    world = stage.GetDefaultPrim()
+    adjust_station_positions(stage, racks[default], old_footprints)
+    variant_set = world.GetVariantSets().AddVariantSet("rackDesign")
+    variant_set.ClearVariantSelection()
+    variant_spec = stage.GetRootLayer().GetPrimAtPath("/World").variantSets["rackDesign"]
+    for name, variant in list(variant_spec.variants.items()):
+        if name not in racks:
+            variant_spec.RemoveVariant(variant)
+    station_names = ("Source", "Target")
+    prop_names = ("ReserveLeft", "ReserveCenter", "ReserveRight", "TransferCrate", "DropSlot")
+    # Clear only the base opinions that the variants must control.
+    for station in station_names:
+        base = f"/World/Stations/{station}"
+        stage.GetPrimAtPath(f"{base}/Rack").GetReferences().ClearReferences()
+        for name in prop_names:
+            prim = stage.GetPrimAtPath(f"{base}/{name}")
+            if not prim:
+                continue
+            for attr_name in ("xformOp:translate", "xformOp:orient", "xformOpOrder"):
+                attr = prim.GetAttribute(attr_name)
+                if attr:
+                    attr.Clear()
+    for name, rack in racks.items():
+        variant_set.AddVariant(name)
+        variant_set.SetVariantSelection(name)
+        with variant_set.GetVariantEditContext():
+            for station in station_names:
+                prim = stage.GetPrimAtPath(f"/World/Stations/{station}/Rack")
+                prim.GetReferences().ClearReferences()
+                prim.GetReferences().AddReference(f"props/rack_{name}.usda")
+            transfer_level = 1 if len(rack.origins) >= 3 else 0
+            reserve_level = transfer_level + 1
+            transfer_slot = rack.slots[len(rack.slots) // 2]
+            for station, crate_name in (("Source", "TransferCrate"), ("Target", "DropSlot")):
+                prim = stage.GetPrimAtPath(f"/World/Stations/{station}/{crate_name}")
+                set_transform(prim, *rack.box_pose(transfer_level, transfer_slot))
+            upper_slots = rack.tier_slots[reserve_level]
+            reserves = ((reserve_level, upper_slots[0]),
+                        (reserve_level, upper_slots[1] if len(upper_slots) == 3 else None),
+                        (reserve_level, upper_slots[-1]))
+            for crate_name, (level, slot) in zip(("ReserveLeft", "ReserveCenter", "ReserveRight"), reserves):
+                prim = stage.GetPrimAtPath(f"/World/Stations/Source/{crate_name}")
+                prim.SetActive(slot is not None)
+                if slot is not None:
+                    set_transform(prim, *rack.box_pose(level, slot))
+    variant_set.SetVariantSelection(default)
+    stage.GetRootLayer().Save()
+    update_navigation_map(stage, old_footprints)
+    workcell = SCENE / "workcell.usda"
+    workcell.write_text(workcell.read_text().rstrip() + "\n")
+
+
+def main():
+    """Build configured rack assets, validate clearance and update the workcell."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "configs/racks.yaml")
+    parser.add_argument("--sweep", action="store_true", help="Also scan angles for the selected default design")
+    args = parser.parse_args()
+    config = yaml.safe_load(args.config.read_text())
+    old_footprints = station_footprints(Usd.Stage.Open(str(SCENE / "workcell.usda")))
+    racks = {name: Rack(config, spec) for name, spec in config["designs"].items()}
+    if config["default_design"] not in racks:
+        raise ValueError("default_design must name a configured design")
+    tools = tool_bounds()
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    report = {}
+    for name, rack in racks.items():
+        tool, payload = validate_clearance(rack, tools)
+        vertical = vertical_access(rack, tools)
+        asset = write_rack(name, rack)
+        composed = Usd.Stage.Open(str(asset))
+        bounds = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide", "proxy"])
+        size = bounds.ComputeWorldBound(composed.GetDefaultPrim()).ComputeAlignedRange().GetSize()
+        report[name] = {
+            "angle_deg": rack.angle, "levels": rack.spec["levels"], "slots": [len(slots) for slots in rack.tier_slots],
+            "capacity": rack.capacity, "height_m": float(size[2]),
+            "footprint_m": [float(size[0]), float(size[1])],
+            "footprint_area_m2": float(size[0] * size[1]),
+            "vertical_pitch_m": rack.pitch, "stagger_m": 0.0,
+            "tool_clearance_m": tool[0], "tool_limiting_pair": tool[1],
+            "payload_clearance_m": payload[0], "payload_limiting_pair": payload[1],
+            "tool_clearance_ok": tool[0] >= config["recommended_tool_clearance_m"],
+            "vertical_projection_clear": vertical[0] > 0,
+            "vertical_projection_gap_m": vertical[0] if np.isfinite(vertical[0]) else None,
+            "vertical_limiting_pair": vertical[1],
+        }
+        print(name, f"height={rack.height:.3f} m", f"tool clearance={tool[0]*1000:.1f} mm",
+              f"payload clearance={payload[0]*1000:.1f} mm", f"vertical projection={vertical[0]*1000:.1f} mm", flush=True)
+        write_preview(name, rack, asset)
+    (RESULTS / "clearance.json").write_text(json.dumps(report, indent=2) + "\n")
+    author_scene_variants(racks, config["default_design"], old_footprints)
+    if args.sweep:
+        spec = config["designs"][config["default_design"]]
+        sweep = []
+        for angle in range(0, 37, 2):
+            rack = Rack(config, dict(spec, angle_deg=angle))
+            tool, payload = validate_clearance(rack, tools)
+            vertical = vertical_access(rack, tools)
+            sweep.append(dict(angle_deg=angle, tool_clearance_m=tool[0], payload_clearance_m=payload[0],
+                              vertical_projection_gap_m=vertical[0] if np.isfinite(vertical[0]) else None,
+                              limiting_tool=tool[1], limiting_payload=payload[1]))
+        (RESULTS / "angle_sweep.json").write_text(json.dumps(sweep, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

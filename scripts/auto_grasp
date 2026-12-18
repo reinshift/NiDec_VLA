@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Generate physically verified second-shelf dual-arm grasp demonstrations."""
+
+import argparse
+from collections import deque
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import sys
+
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from teleop.__main__ import load_config
+from teleop.grasp_planning import ArmKinematics, joint_path, pose_matrix
+from teleop.recorder import Recorder
+from teleop.simulation import Workcell
+
+
+class RejectedGrasp(Exception):
+    """An episode that failed planning or physical verification."""
+
+
+class Contacts:
+    """Collect PhysX contacts relevant to shelf clearance and payload support."""
+
+    def __init__(self, world):
+        from omni.physx import get_physx_simulation_interface
+        from pxr import PhysicsSchemaTools
+
+        self.world = world
+        self.convert_path = PhysicsSchemaTools.intToSdfPath
+        self.phase = "reset"
+        self.rack = {}
+        self.external = {}
+        self.grips = {}
+        self.subscription = get_physx_simulation_interface().subscribe_contact_report_events(self.callback)
+
+    def callback(self, headers, data):
+        """Track maximum penetration and number of points by phase and collider."""
+        for header in headers:
+            paths = [str(self.convert_path(getattr(header, key))) for key in
+                     ("actor0", "actor1", "collider0", "collider1")]
+            robot = any(p.startswith(self.world.robot_path + "/") for p in paths)
+            payload = any(p == self.world.payload_path or p.startswith(self.world.payload_path + "/") for p in paths)
+            if robot and any("/Rack/" in p for p in paths):
+                table = self.rack
+            elif robot and payload:
+                table = self.grips
+            elif payload and not robot:
+                table = self.external
+            else:
+                continue
+            key = " <> ".join(sorted(paths[2:]))
+            pair = table.setdefault(self.phase, {}).setdefault(key, [0., 0])
+            for i in range(header.contact_data_offset, header.contact_data_offset + header.num_contact_data):
+                pair[0] = min(pair[0], float(data[i].separation))
+                pair[1] += 1
+
+
+class Episode:
+    """Randomize, plan, execute and record an individual attempt."""
+
+    def __init__(self, world, recorder, settings, rng, video):
+        self.world = world
+        self.recorder = recorder
+        self.settings = settings
+        self.plan = settings["planning"]
+        self.verify = settings["verification"]
+        self.rng = rng
+        self.hz = world.config["simulation"]["control_hz"]
+        self.stride = world.config["simulation"]["physics_hz"] // self.hz
+        self.capture_stride = world.config["simulation"]["physics_hz"] // world.config["simulation"]["capture_hz"]
+        self.video = video
+        self.kinematics = [ArmKinematics(world, side) for side in range(2)]
+        self.contacts = Contacts(world)
+        self.history = []
+        self.recording = False
+        self.capture_origin = 0
+        self.recorded_start_step = None
+        self.recorded_end_step = None
+
+    def randomize(self, root_pose, payload_pose):
+        """Place the box on the actual sloped shelf and sample a nearby base start."""
+        from pxr import UsdGeom
+
+        world, sample = self.world, self.settings["randomization"]
+        shelf = world.stage.GetPrimAtPath(self.settings["shelf"])
+        transform = UsdGeom.XformCache().GetLocalToWorldTransform(shelf)
+        quat = transform.ExtractRotationQuat()
+        rotation = Rotation.from_quat([*quat.GetImaginary(), quat.GetReal()])
+        origin = np.array(transform.ExtractTranslation())
+        slot = float(self.rng.choice(sample["slot_centers_m"]))
+        local = [slot + self.rng.uniform(-sample["box_x_jitter_m"], sample["box_x_jitter_m"]),
+                 self.rng.uniform(*sample["box_depth_range_m"]), sample["box_clearance_m"]]
+        pose = payload_pose.copy()
+        pose[0] = np.r_[origin + rotation.apply(local), rotation.as_quat()]
+        world.props[world.payload_path] = (world.payload, pose)
+        self.front = origin[1] - .025
+        self.root = root_pose.copy()
+        self.root[0, :3] = [pose[0, 0] + self.rng.uniform(-sample["base_x_jitter_m"], sample["base_x_jitter_m"]),
+                             self.front - self.rng.uniform(*sample["base_standoff_range_m"]),
+                             root_pose[0, 2] - sample["ready_lift_m"]]
+        yaw = 90 + self.rng.uniform(-sample["base_yaw_jitter_deg"], sample["base_yaw_jitter_deg"])
+        self.root[0, 3:] = Rotation.from_euler("z", yaw, degrees=True).as_quat()
+        world.initial_pose = self.root.copy()
+        world.reset()
+        self.box = world.payload.get_transforms()[0].copy()
+        self.tilt = Rotation.from_quat(self.box[3:])
+        self.orientation = self.tilt * Rotation.from_euler("z", 90, degrees=True)
+        self.start_base = world.body.get_root_transforms()[0].copy()
+        print("SAMPLE", self.box.tolist(), self.start_base.tolist(), flush=True)
+        for kin, idx, measured in zip(self.kinematics, world.arm_indices, world.tools()):
+            fk = kin.forward(world.body.get_dof_positions()[0, idx])
+            if np.linalg.norm(fk[:3, 3] - measured[:3]) > .004:
+                raise RuntimeError(f"USD kinematics mismatch: {fk[:3, 3]} != {measured[:3]}")
+
+    def phase(self, name):
+        """Mark a motion phase in the verification metadata."""
+        self.contacts.phase = name
+        self.history.append({"phase": name, "step": self.world.frame_step})
+        print("PHASE", name, flush=True)
+
+    def tick(self, q=None, mobile=(0., 0., 0.), track=False):
+        """Execute one control step and capture synchronized state and images."""
+        world = self.world
+        if q is None:
+            world.command([None, None], mobile)
+        elif track:
+            # In contact, task-space feedback tracks the FK of the planned
+            # joint samples, compensating deflection under gripper loads.
+            tools = []
+            for kin, angles in zip(self.kinematics, np.reshape(q, (2, 7))):
+                pose = kin.forward(angles)
+                tools.append(np.r_[pose[:3, 3], Rotation.from_matrix(pose[:3, :3]).as_quat()])
+            world.command(tools, mobile)
+        else:
+            world.command_joints(q, mobile)
+        for _ in range(self.stride):
+            world.step()
+            if (self.recording or self.video) and (world.frame_step - self.capture_origin) % self.capture_stride == 0:
+                images = world.capture()
+                if self.recording:
+                    self.recorder.write(world.snapshot(), images)
+                if self.video:
+                    self.video.capture(self.contacts.phase)
+
+    def wait(self, seconds, q=None, mobile=(0., 0., 0.), track=False):
+        """Run the current drive targets for a fixed simulation duration."""
+        for _ in range(round(seconds * self.hz)):
+            self.tick(q, mobile, track)
+
+    def drive(self, target_y):
+        """Use actual wheel drives to approach or retreat from the rack."""
+        max_speed = self.world.config["control"]["max_base_speed_m_s"]
+        for _ in range(12 * self.hz):
+            position = self.world.body.get_root_transforms()[0, 1]
+            error = target_y - position
+            if abs(error) < .008:
+                break
+            speed = np.clip(2.0 * error, -self.plan["base_speed_m_s"], self.plan["base_speed_m_s"])
+            self.tick(mobile=(float(speed / max_speed), 0., 0.))
+        else:
+            raise RejectedGrasp("Chassis did not reach the docking waypoint")
+        self.wait(.4)
+
+    def targets(self, spread, depth, height):
+        """Compute mirrored tool poses from the measured box coordinate frame."""
+        return [pose_matrix(self.box[:3] + self.tilt.apply([side * spread, depth, height]), self.orientation.as_quat())
+                for side in (-1, 1)]
+
+    def solve(self, goals, seed):
+        """Solve a pair of tool poses in the current moving base reference."""
+        base = self.world.body.get_link_transforms()[0, self.world.base]
+        inverse = np.linalg.inv(pose_matrix(base[:3], base[3:]))
+        try:
+            return np.concatenate([kin.solve(inverse @ goal, q) for kin, goal, q in
+                                   zip(self.kinematics, goals, np.reshape(seed, (2, 7)))])
+        except ValueError as error:
+            raise RejectedGrasp(str(error)) from error
+
+    def start_recording(self):
+        """Capture the starting observation at the first pregrasp physics step."""
+        self.recording = True
+        self.capture_origin = self.world.frame_step
+        self.recorded_start_step = self.capture_origin
+        self.recorder.write(self.world.snapshot(), self.world.capture())
+
+    def finish_recording(self, last_q):
+        """End on a camera sample boundary before taking any withdrawal steps."""
+        while self.recorder.last_step != self.world.frame_step:
+            self.tick(last_q, track=True)
+        self.recorded_end_step = self.world.frame_step
+        self.recording = False
+
+    def move(self, name, goals, duration, track=False, segment_names=None):
+        """Plan and execute a continuous joint trajectory through IK keyframes.
+
+        Args:
+            name: Initial motion phase.
+            goals: Paired world tool transforms at the keyframes.
+            duration: Minimum aggregate trajectory duration in seconds.
+            track: Enable task-space feedback to compensate contact loads.
+            segment_names: Optional phase labels for each segment.
+
+        Returns:
+            Final planned arm joint positions.
+        """
+        self.phase(name)
+        world, plan = self.world, self.plan
+        start = world.body.get_dof_positions()[0, world.arm_dofs].astype(float)
+        waypoints = [start]
+        for goal in goals:
+            waypoints.append(self.solve(goal, waypoints[-1]))
+        durations = [duration / len(goals)] * len(goals) if np.isscalar(duration) else duration
+        if name == "pregrasp":
+            self.start_recording()
+        for segment, q in joint_path(waypoints, durations, self.hz,
+                                     plan["max_joint_speed_rad_s"], plan["max_joint_acceleration_rad_s2"]):
+            if segment_names and self.contacts.phase != segment_names[segment]:
+                self.phase(segment_names[segment])
+            self.tick(q, track=track)
+        actual = world.body.get_link_transforms()[0, world.tool_indices]
+        errors = np.linalg.norm(actual[:, :3] - np.array(goals[-1])[:, :3, 3], axis=1)
+        print("TOOL_ERRORS_M", errors.tolist(), flush=True)
+        if max(errors) > .025:
+            raise RejectedGrasp(f"Arm could not track planned pose: {errors}")
+        return waypoints[-1]
+
+    def clamp(self, grip_q):
+        """Close both jaws and lift as soon as their measured grip stabilizes."""
+        w, p = self.world, self.plan
+        self.phase("clamp")
+        for side in range(2):
+            w.toggle_clamp(side)
+        positions = deque(maxlen=max(2, round(p["clamp_stable_s"] * self.hz)))
+        lower, upper = w.limits[w.clamps].T
+        for i in range(round(p["clamp_s"] * self.hz)):
+            self.tick(grip_q, track=True)
+            pos = w.body.get_dof_positions()[0, w.clamps]
+            positions.append(pos.copy())
+            contacts = self.contacts.grips.get("clamp", {})
+            engaged = all(any(f"dispatch_slide_{side}_Link/" in pair for pair in contacts) for side in "LR")
+            at_payload = np.all(pos > lower + .001) and np.all(pos < upper - .0004)
+            variation = float(np.max(np.ptp(np.array(positions), axis=0)))
+            if (i + 1 >= round(p["clamp_min_s"] * self.hz) and len(positions) == positions.maxlen and
+                    engaged and at_payload and variation <= p["clamp_stable_travel_m"]):
+                print("CLAMP_READY", (i + 1) / self.hz, pos.tolist(), flush=True)
+                return
+        raise RejectedGrasp(f"Both jaws failed to stabilize on the box: {pos.tolist()}, contacts={engaged}, variation={variation:.6f} m")
+
+    def run(self):
+        """Execute one randomized pick, verify a free-air hold and return metrics."""
+        p, w = self.plan, self.world
+        self.phase("dock")
+        self.drive(self.front - self.settings["randomization"]["docking_standoff_m"])
+        self.dock_base = w.body.get_root_transforms()[0].copy()
+        opened, closed, depth, height = (p[key] for key in ("open_half_span_m", "grasp_half_span_m", "grasp_depth_m", "tool_height_m"))
+        self.move("pregrasp", [self.targets(opened, y, height) for y in (p["pregrasp_depth_m"], -.15, depth)],
+                  [p["approach_s"], p["approach_s"] / 2, p["approach_s"] / 2],
+                  segment_names=["pregrasp", "approach", "approach"])
+        grip_q = self.move("align", [self.targets(closed, depth, height)], p["align_s"], track=True)
+        self.clamp(grip_q)
+        lift_q = self.move("lift", [self.targets(closed, depth, height + dz) for dz in
+                                    np.linspace(0., p["lift_normal_m"], p["lift_knots"] + 1)[1:]],
+                           p["lift_s"], track=True)
+        self.finish_recording(lift_q)
+        lifted = w.payload.get_transforms()[0].copy()
+        lift = float(self.tilt.inv().apply(lifted[:3] - self.box[:3])[2])
+        print("LIFT_NORMAL_M", lift, flush=True)
+        if lift < self.verify["minimum_lift_m"]:
+            raise RejectedGrasp(f"Payload did not lift ({lift:.4f} m)")
+        self.phase("withdraw")
+        w.hold()
+        self.drive(float(self.dock_base[1] - p["withdraw_m"]))
+        self.phase("platform_raise")
+        self.wait(p["platform_raise_s"], mobile=(0., 0., .6))
+        w.hold()
+        self.phase("settle")
+        self.wait(1.0)
+        self.phase("hold")
+        initial = w.payload.get_transforms()[0].copy()
+        relative = self.relative_payload(initial)
+        drift, relative_drift, angle = 0., 0., 0.
+        for _ in range(round(p["hold_s"] * self.hz)):
+            self.tick()
+            pose = w.payload.get_transforms()[0]
+            drift = max(drift, float(np.linalg.norm(pose[:3] - initial[:3])))
+            relative_drift = max(relative_drift, float(np.linalg.norm(self.relative_payload(pose) - relative)))
+            angle = max(angle, float(np.rad2deg((Rotation.from_quat(pose[3:]) * Rotation.from_quat(initial[3:]).inv()).magnitude())))
+        end = w.payload.get_transforms()[0].copy()
+        if (drift > self.verify["maximum_hold_drift_m"] or relative_drift > self.verify["maximum_relative_drift_m"] or
+                angle > self.verify["maximum_hold_rotation_deg"] or self.contacts.external.get("hold") or
+                end[1] > self.front - self.verify["box_half_depth_m"]):
+            raise RejectedGrasp(f"Unstable or obstructed hold: drift={drift}, relative={relative_drift}, angle={angle}, box={end}")
+        if any(pair[0] < -self.verify["maximum_rack_penetration_m"] for phase, pairs in self.contacts.rack.items()
+               if phase != "reset" for pair in pairs.values()):
+            raise RejectedGrasp(f"Robot penetrated the rack: {self.contacts.rack}")
+        hold_contacts = self.contacts.grips.get("hold", {})
+        if not all(any(f"dispatch_slide_{side}_Link/" in pair for pair in hold_contacts) for side in "LR"):
+            raise RejectedGrasp("Both movable jaws must contact the payload during hold")
+        return {"initial_box_xyzw": self.box.tolist(), "initial_base_xyzw": self.start_base.tolist(),
+                "docked_base_xyzw": self.dock_base.tolist(), "final_box_xyzw": end.tolist(),
+                "lift_normal_m": lift, "hold_s": p["hold_s"], "max_hold_drift_m": drift,
+                "max_relative_drift_m": relative_drift, "max_rotation_drift_deg": angle,
+                "rack_contacts": self.contacts.rack, "payload_environment_contacts": self.contacts.external,
+                "gripper_contacts": self.contacts.grips, "phases": self.history,
+                "recorded_start_step": self.recorded_start_step, "recorded_end_step": self.recorded_end_step,
+                "recorded_duration_s": (self.recorded_end_step - self.recorded_start_step) * w.dt}
+
+    def relative_payload(self, pose):
+        """Return payload position relative to the measured grippers."""
+        tools = self.world.body.get_link_transforms()[0, self.world.tool_indices]
+        return Rotation.from_quat(tools[0, 3:]).inv().apply(pose[:3] - tools[:, :3].mean(axis=0))
+
+
+class Preview:
+    """Capture a third-person video using an extra render product."""
+
+    def __init__(self, world, cfg, resources):
+        from pxr import Gf, UsdGeom, UsdLux
+
+        self.world, self.cfg = world, cfg
+        self.camera = UsdGeom.Camera.Define(world.stage, "/AutoGraspPreview/Camera")
+        self.transform = self.camera.MakeMatrixXform()
+        self.camera.CreateFocalLengthAttr(19.)
+        self.camera.CreateHorizontalApertureAttr(20.955)
+        width, height = cfg["resolution"]
+        self.camera.CreateVerticalApertureAttr(20.955 * height / width)
+        self.camera.CreateClippingRangeAttr(Gf.Vec2f(.02, 30))
+        product = world.replicator.create.render_product(str(self.camera.GetPath()), (width, height))
+        resources.callback(product.destroy)
+        self.ann = world.replicator.AnnotatorRegistry.get_annotator("rgb")
+        self.ann.attach(product)
+        resources.callback(self.ann.detach, product)
+        light = UsdLux.SphereLight.Define(world.stage, "/AutoGraspPreview/Fill")
+        self.light = light.AddTranslateOp()
+        light.CreateRadiusAttr(.25)
+        light.CreateIntensityAttr(280)
+        light.CreateNormalizeAttr(True)
+        self.writer = None
+
+    def start(self, path, box):
+        """Point the preview at the selected box and open the temporary video."""
+        from pxr import Gf
+
+        x, y, _ = map(float, box[:3])
+        self.transform.Set(Gf.Matrix4d(1).SetLookAt(Gf.Vec3d(x + 1.8, y - 1.48, 1.70),
+                                                   Gf.Vec3d(x, y - .45, .82), Gf.Vec3d(0, 0, 1)).GetInverse())
+        self.light.Set(Gf.Vec3d(x + 1.3, y - .9, 2.4))
+        self.count = 0
+        self.writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.cfg["fps"], tuple(self.cfg["resolution"]))
+        if not self.writer.isOpened():
+            raise RuntimeError("Could not initialize video writer")
+
+    def capture(self, phase):
+        """Record every N synchronized renders at the selected preview rate."""
+        self.count += 1
+        if self.count % (self.world.config["simulation"]["capture_hz"] // self.cfg["fps"]):
+            return
+        frame = cv2.cvtColor(np.asarray(self.ann.get_data())[:, :, :3], cv2.COLOR_RGB2BGR)
+        cv2.putText(frame, phase.replace("_", " ").upper(), (24, 38), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
+        self.writer.write(frame)
+
+    def close(self):
+        """Flush the video file before committing or discarding an episode."""
+        if self.writer is not None:
+            self.writer.release()
+            self.writer = None
+
+
+def main():
+    """Launch a batch of randomized grasp episodes in a single Isaac process."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "configs/auto_grasp.yaml")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--episodes", type=int, default=1)
+    parser.add_argument("--max-attempts", type=int, help="Maximum attempts (default: four per requested episode)")
+    parser.add_argument("--no-video", action="store_true")
+    parser.add_argument("--gui", action="store_true")
+    args = parser.parse_args()
+    if args.episodes < 1 or (args.max_attempts is not None and args.max_attempts < args.episodes):
+        parser.error("Request at least one episode and at least as many attempts as episodes")
+    max_attempts = args.max_attempts if args.max_attempts is not None else 4 * args.episodes
+    cfg_path = args.config.resolve()
+    settings = yaml.safe_load(cfg_path.read_text())
+    config = load_config(cfg_path.parent / settings["teleop_config"])
+    config["simulation"].update(headless=not args.gui, settle_steps=120, contact_reports=True)
+    config["scene"]["rack_design"] = settings["rack_design"]
+    config["robot"]["ready_positions_rad"]["lift_Joint"] = settings["randomization"]["ready_lift_m"]
+    config["recording"]["output_dir"] = str((cfg_path.parent / settings["output_dir"]).resolve())
+    fps = settings["video"]["fps"]
+    if not args.no_video and (fps <= 0 or config["simulation"]["capture_hz"] % fps):
+        parser.error("Preview FPS must divide the capture rate")
+    rng = np.random.default_rng(args.seed)
+    recorder = Recorder(config)
+    attempts = []
+    with Workcell(config) as world, ExitStack() as resources:
+        preview = None if args.no_video else Preview(world, settings["video"], resources)
+        initial_root, initial_payload = world.initial_pose.copy(), world.props[world.payload_path][1].copy()
+        for attempt in range(max_attempts):
+            if len(recorder.completed) >= args.episodes:
+                break
+            episode = Episode(world, recorder, settings, rng, preview)
+            try:
+                episode.randomize(initial_root, initial_payload)
+                recorder.start(world.generation)
+                if preview:
+                    preview.start(recorder.episode / "grasp.mp4", episode.box)
+                result = episode.run()
+                if preview:
+                    preview.close()
+                result.update(seed=args.seed, attempt=attempt + 1, frames=recorder.frames)
+                (recorder.episode / "auto_grasp.json").write_text(json.dumps(result, indent=2) + "\n")
+                path = recorder.save(success=True)
+                if path is None:
+                    raise RejectedGrasp("Recorded clip was too short")
+                attempts.append({"attempt": attempt + 1, "success": True, "file": str(path.relative_to(recorder.session)),
+                                 "lift_normal_m": result["lift_normal_m"], "max_hold_drift_m": result["max_hold_drift_m"],
+                                 "frames": result["frames"], "recorded_duration_s": result["recorded_duration_s"]})
+                print("SAVED", path, "LIFT_M", result["lift_normal_m"], "HOLD_DRIFT_M", result["max_hold_drift_m"], flush=True)
+            except RejectedGrasp as error:
+                attempts.append({"attempt": attempt + 1, "success": False, "phase": episode.contacts.phase,
+                                 "reason": str(error)})
+                print("REJECTED", attempt + 1, error, "CONTACTS", episode.contacts.rack, flush=True)
+            finally:
+                if preview:
+                    preview.close()
+                recorder.cancel()
+                episode.contacts.subscription = None
+                if recorder.session is not None and attempts and attempts[-1]["attempt"] == attempt + 1:
+                    attempts[-1].update(initial_box_xyzw=episode.box.tolist(), initial_base_xyzw=episode.start_base.tolist())
+                    summary = {"seed": args.seed, "attempts": len(attempts), "successes": len(recorder.completed),
+                               "success_rate": len(recorder.completed) / len(attempts), "results": attempts}
+                    (recorder.session / "batch_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+                    print("BATCH", len(recorder.completed), "/", len(attempts), flush=True)
+        if len(recorder.completed) < args.episodes:
+            raise RuntimeError(f"Only {len(recorder.completed)} of {args.episodes} requested grasps succeeded")
+
+
+if __name__ == "__main__":
+    main()

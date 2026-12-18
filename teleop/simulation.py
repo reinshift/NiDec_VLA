@@ -133,6 +133,12 @@ class Workcell:
         self.stage = usd.get_stage()
         self.stage.SetEditTarget(self.stage.GetSessionLayer())
         world = self.stage.GetDefaultPrim()
+        rack_design = self.config["scene"].get("rack_design")
+        if rack_design is not None:
+            variants = world.GetVariantSets().GetVariantSet("rackDesign")
+            if rack_design not in variants.GetVariantNames():
+                raise ValueError(f"Unknown rack design {rack_design!r}; choices: {variants.GetVariantNames()}")
+            variants.SetVariantSelection(rack_design)
         self.robot_path = str(_target(world, "task:robot"))
         self.payload_path = str(_target(world, "task:payload"))
         self.drop_path = str(_target(world, "task:dropSlot"))
@@ -150,6 +156,13 @@ class Workcell:
         for name, value in self.stage.GetRootLayer().customLayerData.get("renderSettings", {}).items():
             name = name.removeprefix("rtx:").replace(":", "/")
             self.settings.set(f"/rtx/{name}", value)
+        if self.config["simulation"].get("contact_reports", False):
+            from pxr import PhysxSchema, UsdPhysics
+
+            for prim in self.stage.Traverse():
+                path = str(prim.GetPath())
+                if (path.startswith(self.robot_path + "/") or path == self.payload_path) and prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                    PhysxSchema.PhysxContactReportAPI.Apply(prim).CreateThresholdAttr(0.0)
         self.context = SimulationContext(
             physics_dt=self.dt,
             rendering_dt=self.dt,
@@ -374,6 +387,25 @@ class Workcell:
             "max_base_speed_m_s", "max_yaw_rad_s", "max_lift_speed_m_s"
         ), strict=True))
         self._drive_arms(tools)
+
+    def command_joints(self, positions, mobile=(0.0, 0.0, 0.0)):
+        """Command both arms with a planned joint-space target in radians.
+
+        Args:
+            positions: Joint positions in left-arm, right-arm order.
+            mobile: Normalized forward, yaw and lift commands.
+
+        Raises:
+            ValueError: If a target is invalid or outside the joint limits.
+        """
+        positions = np.asarray(positions, dtype=float).reshape(-1)
+        lower, upper = self.limits[self.arm_dofs].T
+        if positions.shape != lower.shape or not np.isfinite(positions).all():
+            raise ValueError("Expected finite targets for all arm joints")
+        if np.any(positions < lower - 1e-6) or np.any(positions > upper + 1e-6):
+            raise ValueError("Planned arm target exceeds joint limits")
+        self.command([None, None], mobile)
+        self.targets[0, self.arm_dofs] = np.clip(positions, lower, upper)
 
     def _drive_arms(self, tools):
         config = self.config["control"]

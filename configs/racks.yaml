@@ -1,0 +1,48 @@
+# All distances in metres. Angle > 0 means the full tray slopes down to the aisle.
+footprint_m: [1.35, 0.525]
+minimum_frame_height_m: 1.15
+front_post_setback_m: 0.235
+beam_depth_m: 0.043
+front_stop_height_m: 0.025
+front_stop_depth_m: 0.012
+box_front_gap_m: 0.005
+lift_clearance_m: 0.045
+withdrawal_margin_m: 0.020
+recommended_tool_clearance_m: 0.020
+
+default_design: tilt20
+# Vertical pitch is the elevation difference between corresponding tray points.
+# Each level has a complete deck with the same front edge and the totes facing forward.
+designs:
+  tilt15:
+    levels: 3
+    first_surface_m: 0.18
+    vertical_pitch_m: 0.50
+    angle_deg: 15
+    tray_depth_m: 0.47
+    slots: 2
+    slot_pitch_m: 0.60
+  tilt20:
+    levels: 3
+    first_surface_m: 0.18
+    vertical_pitch_m: 0.46
+    angle_deg: 20
+    tray_depth_m: 0.47
+    slots: 2
+    slot_pitch_m: 0.60
+  tilt25:
+    levels: 3
+    first_surface_m: 0.18
+    vertical_pitch_m: 0.43
+    angle_deg: 25
+    tray_depth_m: 0.47
+    slots: 2
+    slot_pitch_m: 0.60
+  tilt20_low:
+    levels: 2
+    first_surface_m: 0.18
+    vertical_pitch_m: 0.46
+    angle_deg: 20
+    tray_depth_m: 0.47
+    slots: 2
+    slot_pitch_m: 0.60

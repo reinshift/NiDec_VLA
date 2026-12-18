@@ -1,0 +1,46 @@
+# Second shelf of the aligned 20-degree rack. All distances are metres.
+teleop_config: teleop.yaml
+rack_design: tilt20
+shelf: /World/Stations/Source/Rack/Tray02
+output_dir: ../results/recordings/auto_grasp
+randomization:
+  slot_centers_m: [-0.30, 0.30]
+  box_x_jitter_m: 0.022
+  box_depth_range_m: [0.1655, 0.1805]
+  box_clearance_m: 0.0003
+  base_x_jitter_m: 0.035
+  base_standoff_range_m: [0.69, 0.80]
+  base_yaw_jitter_deg: 2.0
+  docking_standoff_m: 0.59
+  ready_lift_m: 0.12
+planning:
+  open_half_span_m: 0.277
+  grasp_half_span_m: 0.229
+  tool_height_m: 0.304
+  pregrasp_depth_m: -0.30
+  grasp_depth_m: -0.025
+  lift_normal_m: 0.045
+  withdraw_m: 0.46
+  lift_knots: 5
+  max_joint_speed_rad_s: 0.8
+  max_joint_acceleration_rad_s2: 1.5
+  base_speed_m_s: 0.15
+  approach_s: 3.0
+  align_s: 2.0
+  clamp_s: 1.7  # Maximum time allowed for physical jaw closure.
+  clamp_min_s: 0.40
+  clamp_stable_s: 0.20
+  clamp_stable_travel_m: 0.0003
+  lift_s: 3.0
+  platform_raise_s: 1.5
+  hold_s: 5.0
+verification:
+  minimum_lift_m: 0.025
+  maximum_hold_drift_m: 0.015
+  maximum_relative_drift_m: 0.008
+  maximum_hold_rotation_deg: 3.0
+  maximum_rack_penetration_m: 0.001
+  box_half_depth_m: 0.1485
+video:
+  fps: 10
+  resolution: [900, 720]

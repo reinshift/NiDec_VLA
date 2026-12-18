@@ -2,6 +2,8 @@
 scene:
   usd: ../assets/scene/transfer/workcell.usda
   physics_prim: /World/PhysicsScene
+  # Optional override of the USD rackDesign variant (both stations).
+  # rack_design: tilt20
 
 simulation:
   headless: false
