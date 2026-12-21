@@ -253,6 +253,9 @@ class Workcell:
             damping[0, indices] = robot["arm_damping_nm_s_rad"]
         self.body.set_dof_stiffnesses(stiffness, _INDEX)
         self.body.set_dof_dampings(damping, _INDEX)
+        self.unparked_stiffness = stiffness.copy()
+        self.unparked_damping = damping.copy()
+        self.chassis_parked = False
         self.arm_force_limits = self.body.get_dof_max_forces().copy()
         self.drive_force_limits = self.arm_force_limits.copy()
         self.effort = self.body.get_dof_actuation_forces().copy()
@@ -324,6 +327,10 @@ class Workcell:
         self.frame_step = 0
         self.command_sequence = 0
         self.mobile = (0.0, 0.0, 0.0)
+        if self.chassis_parked:
+            self.body.set_dof_stiffnesses(self.unparked_stiffness, _INDEX)
+            self.body.set_dof_dampings(self.unparked_damping, _INDEX)
+            self.chassis_parked = False
         self.targets = self.initial_positions.copy()
         self.velocity_targets[0, self.wheels] = 0.0
         self.body.set_root_transforms(self.initial_pose, _INDEX)
@@ -338,6 +345,26 @@ class Workcell:
         self.view.update_articulations_kinematic()
         for _ in range(self.config["simulation"]["settle_steps"]):
             self.step()
+
+    def park_chassis(self, stiffness, damping):
+        """Apply a mechanical parking brake at the measured wheel angles.
+
+        Args:
+            stiffness: Wheel position-drive stiffness in Nm/rad.
+            damping: Wheel drive damping in Nm s/rad.
+        """
+        self.mobile = (0.0, 0.0, 0.0)
+        self.targets[0, self.wheels] = self.body.get_dof_positions()[0, self.wheels]
+        self.velocity_targets[0, self.wheels] = 0.0
+        self.body.set_dof_position_targets(self.targets, _INDEX)
+        self.body.set_dof_velocity_targets(self.velocity_targets, _INDEX)
+        parked_stiffness = self.unparked_stiffness.copy()
+        parked_damping = self.unparked_damping.copy()
+        parked_stiffness[0, self.wheels] = stiffness
+        parked_damping[0, self.wheels] = damping
+        self.body.set_dof_stiffnesses(parked_stiffness, _INDEX)
+        self.body.set_dof_dampings(parked_damping, _INDEX)
+        self.chassis_parked = True
 
     def tools(self):
         """Return both tool-frame poses relative to DAM base as metres and XYZW."""

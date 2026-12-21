@@ -54,28 +54,12 @@ python -m teleop --smoke-frames 30 --output results/recordings/smoke
 
 #### 自动脚本数采
 
-随机采样第二层箱子位置和底盘初始位姿，通过 IK 与关节空间规划生成双臂抓取轨迹。仅保存通过 5 秒稳定悬停验证的样本，MCAP 录制范围为 `pregrasp` 到 `lift` 结束，参数见 [configs/auto_grasp.yaml](configs/auto_grasp.yaml)。
+随机采样第二层箱子位置和底盘初始位姿，通过 IK 与关节空间规划生成双臂抓取轨迹，参数见 [configs/auto_grasp.yaml](configs/auto_grasp.yaml)。
 
 ```bash
 conda activate leisaac
 python scripts/auto_grasp --episodes 10 --max-attempts 10 --seed 42 --no-video
 ```
-
-`--episodes` 为目标成功回合数，`--max-attempts` 为最大尝试次数（默认每个目标回合 4 次），`--seed` 控制随机采样，`--no-video` 跳过第三人称预览视频。结果保存在 `results/recordings/auto_grasp/`，每次运行生成 `batch_summary.json` 统计成功率。
-
-<details>
-<summary>单条预览与 Rerun 查看</summary>
-
-```bash
-# 打开 Isaac Sim 窗口，并生成一条抓取预览视频
-python scripts/auto_grasp --episodes 1 --gui
-
-# 使用 standalone 的 Rerun 0.45.0 直接查看 MCAP
-session="results/recordings/auto_grasp/<会话目录>"
-../Embodi_Forge-standalone/external/rerun/rerun --new "$session"/episode_*/*.mcap
-```
-
-</details>
 
 #### MCAP 转 LeRobot v3
 

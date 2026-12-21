@@ -91,7 +91,7 @@ def joint_segment(start, goal, duration, hz, velocity, acceleration):
         yield start + blend * (goal - start)
 
 
-def joint_path(waypoints, durations, hz, velocity, acceleration):
+def joint_path(waypoints, durations, hz, velocity, acceleration, local_timing=False):
     """Interpolate multiple joint waypoints with continuous velocity.
 
     Args:
@@ -100,6 +100,8 @@ def joint_path(waypoints, durations, hz, velocity, acceleration):
         hz: Control samples per second.
         velocity: Maximum absolute joint speed in rad/s.
         acceleration: Maximum absolute joint acceleration in rad/s².
+        local_timing: Stretch individual constrained segments before applying
+            any remaining global time scaling.
 
     Yields:
         Segment index and joint position at each control tick. Interior
@@ -110,20 +112,29 @@ def joint_path(waypoints, durations, hz, velocity, acceleration):
         for q in joint_segment(waypoints[0], waypoints[1], durations[0], hz, velocity, acceleration):
             yield 0, q
         return
-    times = np.r_[0.0, np.cumsum(durations)]
+    durations = np.asarray(durations, dtype=float).copy()
     angles = np.asarray(waypoints, dtype=float)
-    slopes = PchipInterpolator(times, angles, axis=0).derivative()(times)
-    slopes[[0, -1]] = 0.0
-    spline = CubicHermiteSpline(times, angles, slopes, axis=0)
-    # Find exact velocity and acceleration extrema of each cubic segment.
-    a, b, c, _ = spline.c
-    widths = np.diff(times)[:, None]
-    critical = np.divide(-b, 3 * a, out=np.zeros_like(b), where=np.abs(a) > 1e-12)
-    critical = np.clip(critical, 0, widths)
-    peak_speed = np.max(np.abs(np.stack((c, 3 * a * widths**2 + 2 * b * widths + c,
-                                          3 * a * critical**2 + 2 * b * critical + c))))
-    peak_acceleration = np.max(np.abs(np.stack((2 * b, 6 * a * widths + 2 * b))))
-    scale = max(1.0, peak_speed / velocity, np.sqrt(peak_acceleration / acceleration))
+    passes = 8 if local_timing else 1
+    for iteration in range(passes):
+        times = np.r_[0.0, np.cumsum(durations)]
+        slopes = PchipInterpolator(times, angles, axis=0).derivative()(times)
+        slopes[[0, -1]] = 0.0
+        spline = CubicHermiteSpline(times, angles, slopes, axis=0)
+        # Find exact velocity and acceleration extrema for each cubic segment.
+        a, b, c, _ = spline.c
+        widths = np.diff(times)[:, None]
+        critical = np.divide(-b, 3 * a, out=np.zeros_like(b), where=np.abs(a) > 1e-12)
+        critical = np.clip(critical, 0, widths)
+        peak_speed = np.max(np.abs(np.stack((c, 3 * a * widths**2 + 2 * b * widths + c,
+                                              3 * a * critical**2 + 2 * b * critical + c))), axis=(0, 2))
+        peak_acceleration = np.max(np.abs(np.stack((2 * b, 6 * a * widths + 2 * b))), axis=(0, 2))
+        segment_scale = np.maximum(1., np.maximum(peak_speed / velocity, np.sqrt(peak_acceleration / acceleration)))
+        scale = float(segment_scale.max())
+        if scale <= 1.0001 or iteration == passes - 1:
+            break
+        # Preserve the rest of the path's speed when a short joint transition
+        # needs more time. Recompute the continuous knot velocities each pass.
+        durations *= segment_scale
     ticks = max(1, int(np.ceil(times[-1] * scale * hz)))
     for i in range(1, ticks + 1):
         t = times[-1] * i / ticks

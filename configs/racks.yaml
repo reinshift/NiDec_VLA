@@ -46,3 +46,24 @@ designs:
     tray_depth_m: 0.47
     slots: 2
     slot_pitch_m: 0.60
+  flat50:
+    levels: 3
+    front_post_setback_m: 0.255
+    first_surface_m: 0.18
+    net_height_m: 0.50
+    angle_deg: 0
+    tray_depth_m: 0.47
+    slots: 2
+    slot_pitch_m: 0.60
+  tilt42:
+    levels: 4
+    first_surface_m: 0.18
+    vertical_pitch_m: 0.298
+    angle_deg: 42
+    # 34.5 cm of actual deck length, projected onto the floor.
+    tray_depth_m: 0.256384965
+    front_post_setback_m: 0.255
+    approach_horizontal: true
+    lift_clearance_m: 0.03
+    slots: 2
+    slot_pitch_m: 0.60

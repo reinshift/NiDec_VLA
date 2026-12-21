@@ -1,18 +1,43 @@
-# Second shelf of the aligned 20-degree rack. All distances are metres.
+# Second shelf of the selected rack. All distances are metres.
 teleop_config: teleop.yaml
 rack_design: tilt20
 shelf: /World/Stations/Source/Rack/Tray02
 output_dir: ../results/recordings/auto_grasp
 randomization:
   slot_centers_m: [-0.30, 0.30]
-  box_x_jitter_m: 0.022
-  box_depth_range_m: [0.1655, 0.1805]
+  box_x_jitter_m: 0.055
+  box_depth_range_m: [0.1655, 0.1955]
   box_clearance_m: 0.0003
-  base_x_jitter_m: 0.035
-  base_standoff_range_m: [0.69, 0.80]
-  base_yaw_jitter_deg: 2.0
-  docking_standoff_m: 0.59
+  base_x_jitter_m: 0.065
+  base_standoff_range_m: [0.69, 0.98]
+  base_yaw_jitter_deg: 7.0
+  docking_standoff_range_m: [0.56, 0.62]
   ready_lift_m: 0.12
+rack_randomization_overrides:
+  flat50:
+    docking_standoff_range_m: [0.45, 0.51]
+    ready_lift_m: 0.022
+    base_standoff_range_m: [0.62, 0.93]
+  tilt42:
+    docking_standoff_range_m: [0.65, 0.71]
+    ready_lift_m: 0.066
+    base_standoff_range_m: [0.76, 1.00]
+    box_depth_range_m: [0.1655, 0.1755]
+lighting_randomization:
+  # Sample a shared brightness and independent multipliers for each scene light.
+  global_intensity_scale_range: [0.70, 1.30]
+  per_light_intensity_scale_range: [0.75, 1.25]
+  color_temperature_range_k: [4500, 7000]
+rack_shelf_overrides:
+  tilt20_low: /World/Stations/Source/Rack/Tray01
+  tilt42: /World/Stations/Source/Rack/Tray03
+rack_planning_overrides:
+  flat50:
+    level_center_drop_m: 0.0
+    withdraw_s: 4.0
+  tilt42:
+    horizontal_pregrasp_distance_m: 0.30
+    lift_normal_m: 0.032
 planning:
   open_half_span_m: 0.277
   grasp_half_span_m: 0.229
@@ -20,11 +45,13 @@ planning:
   pregrasp_depth_m: -0.30
   grasp_depth_m: -0.025
   lift_normal_m: 0.045
-  withdraw_m: 0.46
   lift_knots: 5
   max_joint_speed_rad_s: 0.8
   max_joint_acceleration_rad_s2: 1.5
   base_speed_m_s: 0.15
+  parking_wheel_stiffness_nm_rad: 200.0
+  parking_wheel_damping_nm_s_rad: 18.0
+  parking_settle_s: 0.25
   approach_s: 3.0
   align_s: 2.0
   clamp_s: 1.7  # Maximum time allowed for physical jaw closure.
@@ -32,15 +59,33 @@ planning:
   clamp_stable_s: 0.20
   clamp_stable_travel_m: 0.0003
   lift_s: 3.0
-  platform_raise_s: 1.5
+  withdraw_s: 6.0
+  withdraw_ik_spacing_m: 0.035
+  withdraw_rotation_step_deg: 5.0
+  deck_edge_clearance_m: 0.010
+  withdrawn_clearance_m: 0.030
+  withdraw_stable_window_s: 0.25
+  withdraw_stable_travel_m: 0.0015
+  withdraw_stable_relative_m: 0.0015
+  withdraw_stable_rotation_deg: 0.35
+  withdraw_settle_timeout_s: 2.5
+  level_upper_clearance_m: 0.020
+  level_fraction_at_deck_edge: 0.40
+  level_fraction_at_rack_edge: 0.45
+  level_center_drop_m: 0.10
   hold_s: 5.0
 verification:
+  box_size_m: [0.400, 0.297, 0.141]
   minimum_lift_m: 0.025
+  minimum_withdrawn_clearance_m: 0.010
+  maximum_carry_tilt_deg: 3.0
   maximum_hold_drift_m: 0.015
   maximum_relative_drift_m: 0.008
   maximum_hold_rotation_deg: 3.0
   maximum_rack_penetration_m: 0.001
-  box_half_depth_m: 0.1485
+  # Reject episodes if arm loads move the nominally stopped chassis.
+  maximum_base_drift_m: 0.010
+  maximum_base_yaw_drift_deg: 0.25
 video:
   fps: 10
   resolution: [900, 720]

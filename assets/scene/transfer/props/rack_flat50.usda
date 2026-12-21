@@ -1,0 +1,1105 @@
+#usda 1.0
+(
+    defaultPrim = "DispatchRack"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "DispatchRack" (
+    prepend references = @rack.usd@
+)
+{
+    custom double rack:angleDeg = 0
+    custom int rack:frontRowCapacity = 6
+    custom double rack:netHeightM = 0.5
+    custom double[] rack:shelfSurfaceHeights = [0.18, 0.7230000000000001, 1.266]
+
+    over "Frame" (
+        active = false
+    )
+    {
+    }
+
+    over "Shelf01" (
+        active = false
+    )
+    {
+    }
+
+    over "Shelf02" (
+        active = false
+    )
+    {
+    }
+
+    over "Shelf03" (
+        active = false
+    )
+    {
+    }
+
+    over "Shelf04" (
+        active = false
+    )
+    {
+    }
+
+    over "Colliders"
+    {
+        over "Upright1" (
+            active = false
+        )
+        {
+        }
+
+        over "Upright2" (
+            active = false
+        )
+        {
+        }
+
+        over "Upright3" (
+            active = false
+        )
+        {
+        }
+
+        over "Upright4" (
+            active = false
+        )
+        {
+        }
+
+        over "TopRail1" (
+            active = false
+        )
+        {
+        }
+
+        over "TopRail2" (
+            active = false
+        )
+        {
+        }
+
+        over "TopRail3" (
+            active = false
+        )
+        {
+        }
+
+        over "TopRail4" (
+            active = false
+        )
+        {
+        }
+
+        over "TopRail5" (
+            active = false
+        )
+        {
+        }
+
+        over "TopRail6" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Deck" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_SideDeck1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_SideDeck2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Beam1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Beam2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Beam3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Beam4" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Beam5" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Beam6" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Stop1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Stop2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf01_Stop3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Deck" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_SideDeck1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_SideDeck2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Beam1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Beam2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Beam3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Beam4" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Beam5" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Beam6" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Stop1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Stop2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf02_Stop3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Deck" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_SideDeck1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_SideDeck2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Beam1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Beam2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Beam3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Beam4" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Beam5" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Beam6" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Stop1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Stop2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf03_Stop3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Deck" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_SideDeck1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_SideDeck2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Beam1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Beam2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Beam3" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Beam4" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Beam5" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Beam6" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Stop1" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Stop2" (
+            active = false
+        )
+        {
+        }
+
+        over "Shelf04_Stop3" (
+            active = false
+        )
+        {
+        }
+
+        over "Caster01_Mount"
+        {
+            double3 xformOp:translate = (-0.645, -0.22949999999999998, 0.10250000000000001)
+        }
+
+        over "Caster02_Mount"
+        {
+            double3 xformOp:translate = (-0.645, 0.22949999999999998, 0.10250000000000001)
+        }
+
+        over "Caster03_Mount"
+        {
+            double3 xformOp:translate = (0.645, -0.22949999999999998, 0.10250000000000001)
+        }
+
+        over "Caster04_Mount"
+        {
+            double3 xformOp:translate = (0.645, 0.22949999999999998, 0.10250000000000001)
+        }
+
+        over "Wheel01"
+        {
+            double3 xformOp:translate = (-0.645, -0.21149999999999997, 0.043)
+        }
+
+        over "Wheel02"
+        {
+            double3 xformOp:translate = (-0.645, 0.21149999999999997, 0.043)
+        }
+
+        over "Wheel03"
+        {
+            double3 xformOp:translate = (0.645, -0.21149999999999997, 0.043)
+        }
+
+        over "Wheel04"
+        {
+            double3 xformOp:translate = (0.645, 0.21149999999999997, 0.043)
+        }
+    }
+
+    over "Casters"
+    {
+        over "Caster01"
+        {
+            double3 xformOp:translate = (-0, 0.2625, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        over "Caster02"
+        {
+            double3 xformOp:translate = (-0, -0.2625, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        over "Caster04"
+        {
+            double3 xformOp:translate = (0, -0.2625, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+
+        over "Caster03"
+        {
+            double3 xformOp:translate = (0, 0.2625, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+
+    over "_materials"
+    {
+        def Material "RetentionRail"
+        {
+            token outputs:surface.connect = </DispatchRack/_materials/RetentionRail/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.82, 0.53, 0.1)
+                float inputs:roughness = 0.42
+                token outputs:surface
+            }
+        }
+    }
+
+    def Xform "Structure"
+    {
+        def Cube "BaseRail0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.525, 0.042)
+            double3 xformOp:translate = (-0.652, 0, 0.126)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearPost0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.05, 1.236)
+            double3 xformOp:translate = (-0.652, 0.23750000000000002, 0.723)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontPost0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.05, 1.236)
+            double3 xformOp:translate = (-0.652, -0.007500000000000007, 0.723)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "BaseRail1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.525, 0.042)
+            double3 xformOp:translate = (0.652, 0, 0.126)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearPost1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.05, 1.236)
+            double3 xformOp:translate = (0.652, 0.23750000000000002, 0.723)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontPost1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.05, 1.236)
+            double3 xformOp:translate = (0.652, -0.007500000000000007, 0.723)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Cantilever0_0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.04, 0.053, 0.04)
+            double3 xformOp:translate = (-0.652, 0.236, 0.157)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Cantilever1_0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.04, 0.053, 0.04)
+            double3 xformOp:translate = (0.652, 0.236, 0.157)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Cantilever0_1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.04, 0.053, 0.04)
+            double3 xformOp:translate = (-0.652, 0.236, 0.7000000000000001)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Cantilever1_1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.04, 0.053, 0.04)
+            double3 xformOp:translate = (0.652, 0.236, 0.7000000000000001)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Cantilever0_2" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.04, 0.053, 0.04)
+            double3 xformOp:translate = (-0.652, 0.236, 1.243)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Cantilever1_2" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.04, 0.053, 0.04)
+            double3 xformOp:translate = (0.652, 0.236, 1.243)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "BaseRearCrossbar" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.05, 0.042)
+            double3 xformOp:translate = (0, 0.23750000000000002, 0.126)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearTopCrossbar" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.05, 0.05)
+            double3 xformOp:translate = (0, 0.23750000000000002, 1.316)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearCrossbar0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.05, 0.04)
+            double3 xformOp:translate = (0, 0.23750000000000002, 0.157)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearCrossbar1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.05, 0.04)
+            double3 xformOp:translate = (0, 0.23750000000000002, 0.7000000000000001)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearCrossbar2" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.05, 0.04)
+            double3 xformOp:translate = (0, 0.23750000000000002, 1.243)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+
+    def Xform "Tray01"
+    {
+        quatd xformOp:orient = (1, 0, 0, 0)
+        double3 xformOp:translate = (0, -0.23750000000000002, 0.18)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+        def Cube "Deck" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Satin_galvanized_trays>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.47, 0.007)
+            double3 xformOp:translate = (0, 0.235, -0.0035)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontBeam" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.046, 0.036)
+            double3 xformOp:translate = (0, 0.023, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearBeam" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.046, 0.036)
+            double3 xformOp:translate = (0, 0.44699999999999995, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontStop" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/RetentionRail>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.012, 0.025)
+            double3 xformOp:translate = (0, 0.006, 0.0125)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearStop" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.012, 0.02)
+            double3 xformOp:translate = (0, 0.46399999999999997, 0.01)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideBeam0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.47, 0.036)
+            double3 xformOp:translate = (-0.652, 0.235, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideStop0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.01, 0.47, 0.015)
+            double3 xformOp:translate = (-0.663736, 0.235, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideBeam1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.47, 0.036)
+            double3 xformOp:translate = (0.652, 0.235, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideStop1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.01, 0.47, 0.015)
+            double3 xformOp:translate = (0.663736, 0.235, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Stiffener0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.028, 0.424, 0.024)
+            double3 xformOp:translate = (-0.3375, 0.235, -0.019)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Stiffener1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.028, 0.424, 0.024)
+            double3 xformOp:translate = (0.3375, 0.235, -0.019)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+
+    def Xform "Tray02"
+    {
+        quatd xformOp:orient = (1, 0, 0, 0)
+        double3 xformOp:translate = (0, -0.23750000000000002, 0.7230000000000001)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+        def Cube "Deck" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Satin_galvanized_trays>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.47, 0.007)
+            double3 xformOp:translate = (0, 0.235, -0.0035)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontBeam" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.046, 0.036)
+            double3 xformOp:translate = (0, 0.023, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearBeam" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.046, 0.036)
+            double3 xformOp:translate = (0, 0.44699999999999995, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontStop" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/RetentionRail>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.012, 0.025)
+            double3 xformOp:translate = (0, 0.006, 0.0125)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearStop" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.012, 0.02)
+            double3 xformOp:translate = (0, 0.46399999999999997, 0.01)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideBeam0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.47, 0.036)
+            double3 xformOp:translate = (-0.652, 0.235, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideStop0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.01, 0.47, 0.015)
+            double3 xformOp:translate = (-0.663736, 0.235, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideBeam1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.47, 0.036)
+            double3 xformOp:translate = (0.652, 0.235, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideStop1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.01, 0.47, 0.015)
+            double3 xformOp:translate = (0.663736, 0.235, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Stiffener0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.028, 0.424, 0.024)
+            double3 xformOp:translate = (-0.3375, 0.235, -0.019)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Stiffener1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.028, 0.424, 0.024)
+            double3 xformOp:translate = (0.3375, 0.235, -0.019)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+
+    def Xform "Tray03"
+    {
+        quatd xformOp:orient = (1, 0, 0, 0)
+        double3 xformOp:translate = (0, -0.23750000000000002, 1.266)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+
+        def Cube "Deck" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Satin_galvanized_trays>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.47, 0.007)
+            double3 xformOp:translate = (0, 0.235, -0.0035)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontBeam" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.046, 0.036)
+            double3 xformOp:translate = (0, 0.023, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearBeam" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.258, 0.046, 0.036)
+            double3 xformOp:translate = (0, 0.44699999999999995, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "FrontStop" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/RetentionRail>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.012, 0.025)
+            double3 xformOp:translate = (0, 0.006, 0.0125)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "RearStop" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (1.35, 0.012, 0.02)
+            double3 xformOp:translate = (0, 0.46399999999999997, 0.01)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideBeam0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.47, 0.036)
+            double3 xformOp:translate = (-0.652, 0.235, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideStop0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.01, 0.47, 0.015)
+            double3 xformOp:translate = (-0.663736, 0.235, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideBeam1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.046, 0.47, 0.036)
+            double3 xformOp:translate = (0.652, 0.235, -0.024999999999999998)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "SideStop1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.01, 0.47, 0.015)
+            double3 xformOp:translate = (0.663736, 0.235, 0.0075)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Stiffener0" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.028, 0.424, 0.024)
+            double3 xformOp:translate = (-0.3375, 0.235, -0.019)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+
+        def Cube "Stiffener1" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </DispatchRack/_materials/Light_gray_rack_frame>
+            rel material:binding:physics = </DispatchRack/PhysicsMaterial>
+            double size = 1
+            float3 xformOp:scale = (0.028, 0.424, 0.024)
+            double3 xformOp:translate = (0.3375, 0.235, -0.019)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+}
+

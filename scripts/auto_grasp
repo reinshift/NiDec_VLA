@@ -10,7 +10,8 @@ import sys
 
 import cv2
 import numpy as np
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
+from tqdm import tqdm
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,45 @@ from teleop.simulation import Workcell
 
 class RejectedGrasp(Exception):
     """An episode that failed planning or physical verification."""
+
+
+class LightingRandomizer:
+    """Vary the workcell lights relative to their original USD intensities."""
+
+    def __init__(self, world, settings):
+        """Cache the nominal intensity of each factory light."""
+        from pxr import UsdLux
+
+        self.settings = settings
+        self.lights = []
+        if settings:
+            for prim in world.stage.GetPrimAtPath("/World/Lights").GetChildren():
+                light = UsdLux.LightAPI(prim)
+                if light:
+                    self.lights.append((light, float(light.GetIntensityAttr().Get())))
+
+    def sample(self, rng):
+        """Apply an episode's brightness and color temperature in the session layer.
+
+        Args:
+            rng: Seeded random number generator.
+
+        Returns:
+            Applied per-light parameters keyed by USD prim path.
+        """
+        if not self.settings:
+            return {}
+        global_scale = rng.uniform(*self.settings["global_intensity_scale_range"])
+        result = {}
+        for light, nominal in self.lights:
+            scale = rng.uniform(*self.settings["per_light_intensity_scale_range"])
+            intensity = float(nominal * global_scale * scale)
+            temperature = float(rng.uniform(*self.settings["color_temperature_range_k"]))
+            light.GetIntensityAttr().Set(intensity)
+            light.GetEnableColorTemperatureAttr().Set(True)
+            light.GetColorTemperatureAttr().Set(temperature)
+            result[str(light.GetPath())] = {"intensity": intensity, "color_temperature_k": temperature}
+        return result
 
 
 class Contacts:
@@ -65,7 +105,7 @@ class Contacts:
 class Episode:
     """Randomize, plan, execute and record an individual attempt."""
 
-    def __init__(self, world, recorder, settings, rng, video):
+    def __init__(self, world, recorder, settings, rng, video, progress=None):
         self.world = world
         self.recorder = recorder
         self.settings = settings
@@ -76,6 +116,7 @@ class Episode:
         self.stride = world.config["simulation"]["physics_hz"] // self.hz
         self.capture_stride = world.config["simulation"]["physics_hz"] // world.config["simulation"]["capture_hz"]
         self.video = video
+        self.progress = progress
         self.kinematics = [ArmKinematics(world, side) for side in range(2)]
         self.contacts = Contacts(world)
         self.history = []
@@ -83,6 +124,9 @@ class Episode:
         self.capture_origin = 0
         self.recorded_start_step = None
         self.recorded_end_step = None
+        self.locked_chassis_pose = None
+        self.max_base_drift = 0.0
+        self.max_base_yaw_drift = 0.0
 
     def randomize(self, root_pose, payload_pose):
         """Place the box on the actual sloped shelf and sample a nearby base start."""
@@ -100,8 +144,23 @@ class Episode:
         pose = payload_pose.copy()
         pose[0] = np.r_[origin + rotation.apply(local), rotation.as_quat()]
         world.props[world.payload_path] = (world.payload, pose)
+        self.shelf_origin = origin
+        self.shelf_rotation = rotation
+        trays = sorted(child.GetName() for child in shelf.GetParent().GetChildren() if child.GetName().startswith("Tray"))
+        upper_index = trays.index(shelf.GetName()) + 1
+        self.upper_front_y = None
+        if upper_index < len(trays):
+            upper = shelf.GetParent().GetChild(trays[upper_index])
+            upper_origin = np.array(UsdGeom.XformCache().GetLocalToWorldTransform(upper).ExtractTranslation())
+            self.upper_front_y = rotation.inv().apply(upper_origin - origin)[1]
         self.front = origin[1] - .025
+        half_length, half_depth, box_height = np.array(self.verify["box_size_m"]) * [.5, .5, 1.]
+        self.box_corners = np.array([[x, y, z] for x in (-half_length, half_length)
+                                     for y in (-half_depth, half_depth) for z in (0., box_height)])
         self.root = root_pose.copy()
+        docking_range = sample.get("docking_standoff_range_m")
+        self.docking_standoff = (float(self.rng.uniform(*docking_range)) if docking_range is not None
+                                 else float(sample["docking_standoff_m"]))
         self.root[0, :3] = [pose[0, 0] + self.rng.uniform(-sample["base_x_jitter_m"], sample["base_x_jitter_m"]),
                              self.front - self.rng.uniform(*sample["base_standoff_range_m"]),
                              root_pose[0, 2] - sample["ready_lift_m"]]
@@ -124,10 +183,14 @@ class Episode:
         self.contacts.phase = name
         self.history.append({"phase": name, "step": self.world.frame_step})
         print("PHASE", name, flush=True)
+        if self.progress is not None:
+            self.progress.set_description(f"Grasps [{name}]")
 
     def tick(self, q=None, mobile=(0., 0., 0.), track=False):
         """Execute one control step and capture synchronized state and images."""
         world = self.world
+        if self.locked_chassis_pose is not None and any(mobile[:2]):
+            raise RuntimeError("Chassis motion is prohibited after pregrasp")
         if q is None:
             world.command([None, None], mobile)
         elif track:
@@ -148,6 +211,21 @@ class Episode:
                     self.recorder.write(world.snapshot(), images)
                 if self.video:
                     self.video.capture(self.contacts.phase)
+        if self.locked_chassis_pose is not None:
+            self.check_locked_base()
+
+    def check_locked_base(self):
+        """Reject physical chassis displacement after docking."""
+        pose = self.world.body.get_link_transforms()[0, self.world.chassis]
+        reference = self.locked_chassis_pose
+        drift = float(np.linalg.norm(pose[:2] - reference[:2]))
+        yaw = Rotation.from_quat(pose[3:]).as_euler("xyz")[2]
+        initial_yaw = Rotation.from_quat(reference[3:]).as_euler("xyz")[2]
+        yaw_drift = float(abs(np.rad2deg((yaw - initial_yaw + np.pi) % (2 * np.pi) - np.pi)))
+        self.max_base_drift = max(self.max_base_drift, drift)
+        self.max_base_yaw_drift = max(self.max_base_yaw_drift, yaw_drift)
+        if (drift > self.verify["maximum_base_drift_m"] or yaw_drift > self.verify["maximum_base_yaw_drift_deg"]):
+            raise RejectedGrasp(f"Chassis moved after pregrasp: {drift:.4f} m, {yaw_drift:.3f} deg")
 
     def wait(self, seconds, q=None, mobile=(0., 0., 0.), track=False):
         """Run the current drive targets for a fixed simulation duration."""
@@ -155,7 +233,7 @@ class Episode:
             self.tick(q, mobile, track)
 
     def drive(self, target_y):
-        """Use actual wheel drives to approach or retreat from the rack."""
+        """Use actual wheel drives to dock before starting the grasp."""
         max_speed = self.world.config["control"]["max_base_speed_m_s"]
         for _ in range(12 * self.hz):
             position = self.world.body.get_root_transforms()[0, 1]
@@ -184,14 +262,15 @@ class Episode:
             raise RejectedGrasp(str(error)) from error
 
     def start_recording(self):
-        """Capture the starting observation at the first pregrasp physics step."""
+        """Lock the chassis and capture the first pregrasp observation."""
+        self.locked_chassis_pose = self.world.body.get_link_transforms()[0, self.world.chassis].copy()
         self.recording = True
         self.capture_origin = self.world.frame_step
         self.recorded_start_step = self.capture_origin
         self.recorder.write(self.world.snapshot(), self.world.capture())
 
     def finish_recording(self, last_q):
-        """End on a camera sample boundary before taking any withdrawal steps."""
+        """End on a camera sample boundary before the stationary hold."""
         while self.recorder.last_step != self.world.frame_step:
             self.tick(last_q, track=True)
         self.recorded_end_step = self.world.frame_step
@@ -220,7 +299,8 @@ class Episode:
         if name == "pregrasp":
             self.start_recording()
         for segment, q in joint_path(waypoints, durations, self.hz,
-                                     plan["max_joint_speed_rad_s"], plan["max_joint_acceleration_rad_s2"]):
+                                     plan["max_joint_speed_rad_s"], plan["max_joint_acceleration_rad_s2"],
+                                     local_timing=name == "withdraw"):
             if segment_names and self.contacts.phase != segment_names[segment]:
                 self.phase(segment_names[segment])
             self.tick(q, track=track)
@@ -253,50 +333,206 @@ class Episode:
                 return
         raise RejectedGrasp(f"Both jaws failed to stabilize on the box: {pos.tolist()}, contacts={engaged}, variation={variation:.6f} m")
 
+    def box_rear_y(self, pose):
+        """Measure the rear-most world coordinate of the complete payload."""
+        corners = Rotation.from_quat(pose[3:]).apply(self.box_corners) + pose[:3]
+        return float(corners[:, 1].max())
+
+    def box_tilt_deg(self, pose):
+        """Return the payload's angle to the horizontal plane in degrees."""
+        up = Rotation.from_quat(pose[3:]).apply([0., 0., 1.])
+        return float(np.rad2deg(np.arccos(np.clip(up[2], -1., 1.))))
+
+    def withdraw(self, lifted, spread, depth, height):
+        """Plan a continuous extraction and leveling trajectory for both arms.
+
+        The box pivots about its rear bottom edge while sliding out. That
+        keeps its bottom above the tilted deck as the front rises. Rotation
+        begins after the rear edge passes the upper deck's front projection.
+        Once clear of the front stop, lower the center into a horizontal
+        carrying posture while continuing to retract.
+
+        Args:
+            lifted: Measured payload pose immediately after lifting.
+            spread: Closed grasp half-span in metres.
+            depth: Tool depth relative to the tote.
+            height: Tool height relative to the tote bottom.
+
+        Returns:
+            Final planned joint positions for the stationary carry pose.
+        """
+        p = self.plan
+        half_depth, half_height = np.asarray(self.verify["box_size_m"])[1:] / 2
+        start = self.tilt
+        level = Rotation.from_euler("z", start.as_euler("xyz")[2])
+        tilt_deg = self.box_tilt_deg(self.box)
+        leveling = tilt_deg > self.verify["maximum_carry_tilt_deg"] / 2
+        if not leveling:
+            level = start
+        interpolate = Slerp([0., 1.], Rotation.from_quat([start.as_quat(), level.as_quat()]))
+        local_center = np.array([0., 0., half_height])
+        rear_offset = np.array([0., half_depth, -half_height])
+        center = self.box[:3] + start.apply([0., 0., half_height + p["lift_normal_m"]])
+        rear = center + start.apply(rear_offset)
+        direction = self.shelf_rotation.apply([0., 1., 0.])
+        deck_edge = self.shelf_origin[1] - p["deck_edge_clearance_m"]
+        downrun = max(0., (max(self.box_rear_y(lifted), rear[1]) - deck_edge) / direction[1])
+        deck_rear = rear - direction * downrun
+        corners = self.box_corners - local_center
+        goals = []
+
+        def add_goal(box_center, rotation):
+            orientation = (rotation * Rotation.from_euler("z", 90, degrees=True)).as_quat()
+            goals.append([pose_matrix(box_center + rotation.apply([side * spread, depth, height - half_height]),
+                                      orientation) for side in (-1, 1)])
+
+        def steps(distance, fraction_delta):
+            return max(1, int(np.ceil(distance / p["withdraw_ik_spacing_m"])),
+                       int(np.ceil(tilt_deg * fraction_delta / p["withdraw_rotation_step_deg"])))
+
+        if not leveling:
+            # Horizontal or already nearly level: translate the secured tote only.
+            aisle_delta = min(0., self.front - p["withdrawn_clearance_m"] - self.box_rear_y(lifted) + downrun * direction[1])
+            path = [(-direction * downrun), np.array([0., aisle_delta, 0.])]
+            for offset in path:
+                for u in np.linspace(0., 1., steps(np.linalg.norm(offset), 0.) + 1)[1:]:
+                    add_goal(center + u * offset, start)
+                center += offset
+            return self.move("withdraw", goals, p["withdraw_s"], track=True)
+
+        fraction_deck = p["level_fraction_at_deck_edge"]
+        fraction_rack = p["level_fraction_at_rack_edge"]
+        # Locate the earliest pivot based on the actual upper shelf rather
+        # than on a distance tied to a particular rack angle or tier.
+        rear_local_y = self.shelf_rotation.inv().apply(rear - self.shelf_origin)[1]
+        if self.upper_front_y is None:
+            onset = 0.
+        else:
+            onset = np.clip(rear_local_y - self.upper_front_y + p["level_upper_clearance_m"], 0., downrun * .90)
+        count = steps(downrun, fraction_deck)
+        for u in np.linspace(0., 1., count + 1)[1:]:
+            distance = u * downrun
+            progress = np.clip((distance - onset) / max(downrun - onset, 1e-6), 0., 1.)
+            fraction = fraction_deck * progress**2 * (3. - 2. * progress)
+            rotation = interpolate(fraction)
+            pivot = rear - direction * distance
+            add_goal(pivot - rotation.apply(rear_offset), rotation)
+
+        # Keep the rear pivot raised while passing the front retaining lip.
+        clear_rear = deck_rear.copy()
+        clear_rear[1] = min(deck_rear[1], self.front - self.verify["minimum_withdrawn_clearance_m"]
+                            - p["deck_edge_clearance_m"])
+        count = steps(np.linalg.norm(clear_rear - deck_rear), fraction_rack - fraction_deck)
+        for u in np.linspace(0., 1., count + 1)[1:]:
+            rotation = interpolate(fraction_deck + u * (fraction_rack - fraction_deck))
+            pivot = deck_rear + u * (clear_rear - deck_rear)
+            add_goal(pivot - rotation.apply(rear_offset), rotation)
+
+        # While completing the rotation, retract a little more and lower the
+        # center so the wrists finish in a comfortable carrying configuration.
+        clear_center = clear_rear - interpolate(fraction_rack).apply(rear_offset)
+        final_center = deck_rear - start.apply(rear_offset)
+        final_center[2] -= p["level_center_drop_m"]
+        final_center[1] = min(clear_center[1] - p["deck_edge_clearance_m"],
+                              self.front - p["withdrawn_clearance_m"] - level.apply(corners)[:, 1].max())
+        count = steps(np.linalg.norm(final_center - clear_center), 1. - fraction_rack)
+        for u in np.linspace(0., 1., count + 1)[1:]:
+            rotation = interpolate(fraction_rack + u * (1. - fraction_rack))
+            target_center = clear_center + u * (final_center - clear_center)
+            rear_extent = rotation.apply(corners)[:, 1].max()
+            target_center[1] = min(target_center[1], self.front - self.verify["minimum_withdrawn_clearance_m"]
+                                   - p["deck_edge_clearance_m"] - rear_extent)
+            add_goal(target_center, rotation)
+        return self.move("withdraw", goals, p["withdraw_s"], track=True)
+
+    def settle_withdrawn(self, joints):
+        """Finish the recorded pick when the actual loaded arms settle."""
+        p, w = self.plan, self.world
+        samples = deque(maxlen=max(2, round(p["withdraw_stable_window_s"] * self.hz)))
+        for i in range(round(p["withdraw_settle_timeout_s"] * self.hz)):
+            self.tick(joints, track=True)
+            pose = w.payload.get_transforms()[0].copy()
+            samples.append((pose, self.relative_payload(pose)))
+            if len(samples) < samples.maxlen:
+                continue
+            poses = np.array([item[0] for item in samples])
+            grasps = np.array([item[1] for item in samples])
+            displacement = np.linalg.norm(poses[:, :3] - pose[:3], axis=1).max()
+            relative_displacement = np.linalg.norm(grasps - grasps[-1], axis=1).max()
+            rotations = Rotation.from_quat(poses[:, 3:]) * Rotation.from_quat(pose[3:]).inv()
+            rotation_drift = np.rad2deg(rotations.magnitude()).max()
+            if (displacement <= p["withdraw_stable_travel_m"] and
+                    relative_displacement <= p["withdraw_stable_relative_m"] and
+                    rotation_drift <= p["withdraw_stable_rotation_deg"]):
+                print("PICK_SETTLED_S", (i + 1) / self.hz, flush=True)
+                return
+        raise RejectedGrasp("Payload did not settle at the end of the pick")
+
     def run(self):
         """Execute one randomized pick, verify a free-air hold and return metrics."""
         p, w = self.plan, self.world
         self.phase("dock")
-        self.drive(self.front - self.settings["randomization"]["docking_standoff_m"])
+        self.drive(self.front - self.docking_standoff)
+        w.park_chassis(p["parking_wheel_stiffness_nm_rad"], p["parking_wheel_damping_nm_s_rad"])
+        self.wait(p["parking_settle_s"])
         self.dock_base = w.body.get_root_transforms()[0].copy()
         opened, closed, depth, height = (p[key] for key in ("open_half_span_m", "grasp_half_span_m", "grasp_depth_m", "tool_height_m"))
-        self.move("pregrasp", [self.targets(opened, y, height) for y in (p["pregrasp_depth_m"], -.15, depth)],
+        horizontal_distance = p.get("horizontal_pregrasp_distance_m")
+        if horizontal_distance is None:
+            approach_goals = [self.targets(opened, y, height) for y in (p["pregrasp_depth_m"], -.15, depth)]
+        else:
+            # Keep the grasp orientation tilted, but approach at constant world
+            # height to avoid the deck above and the floor on steep shelves.
+            opened_goals = np.array(self.targets(opened, depth, height))
+            approach_goals = []
+            for distance in (horizontal_distance, horizontal_distance / 2, 0.):
+                poses = opened_goals.copy()
+                poses[:, 1, 3] -= distance
+                approach_goals.append(poses)
+        self.move("pregrasp", approach_goals,
                   [p["approach_s"], p["approach_s"] / 2, p["approach_s"] / 2],
                   segment_names=["pregrasp", "approach", "approach"])
         grip_q = self.move("align", [self.targets(closed, depth, height)], p["align_s"], track=True)
         self.clamp(grip_q)
-        lift_q = self.move("lift", [self.targets(closed, depth, height + dz) for dz in
+        self.move("lift", [self.targets(closed, depth, height + dz) for dz in
                                     np.linspace(0., p["lift_normal_m"], p["lift_knots"] + 1)[1:]],
                            p["lift_s"], track=True)
-        self.finish_recording(lift_q)
         lifted = w.payload.get_transforms()[0].copy()
         lift = float(self.tilt.inv().apply(lifted[:3] - self.box[:3])[2])
         print("LIFT_NORMAL_M", lift, flush=True)
         if lift < self.verify["minimum_lift_m"]:
             raise RejectedGrasp(f"Payload did not lift ({lift:.4f} m)")
-        self.phase("withdraw")
-        w.hold()
-        self.drive(float(self.dock_base[1] - p["withdraw_m"]))
-        self.phase("platform_raise")
-        self.wait(p["platform_raise_s"], mobile=(0., 0., .6))
-        w.hold()
-        self.phase("settle")
-        self.wait(1.0)
+        carry_q = self.withdraw(lifted, closed, depth, height)
+        self.settle_withdrawn(carry_q)
+        self.finish_recording(carry_q)
+        withdrawn = w.payload.get_transforms()[0].copy()
+        initial = withdrawn.copy()
+        clearance = self.front - self.box_rear_y(initial)
+        print("WITHDRAW_CLEARANCE_M", clearance, flush=True)
+        if clearance < self.verify["minimum_withdrawn_clearance_m"]:
+            raise RejectedGrasp(f"Payload did not clear the rack ({clearance:.4f} m)")
+        carry_tilt = self.box_tilt_deg(initial)
+        print("CARRY_TILT_DEG", carry_tilt, flush=True)
+        if carry_tilt > self.verify["maximum_carry_tilt_deg"]:
+            raise RejectedGrasp(f"The extracted payload is too tilted ({carry_tilt:.2f} degrees)")
         self.phase("hold")
-        initial = w.payload.get_transforms()[0].copy()
         relative = self.relative_payload(initial)
         drift, relative_drift, angle = 0., 0., 0.
         for _ in range(round(p["hold_s"] * self.hz)):
-            self.tick()
+            self.tick(carry_q, track=True)
             pose = w.payload.get_transforms()[0]
+            clearance = min(clearance, self.front - self.box_rear_y(pose))
+            carry_tilt = max(carry_tilt, self.box_tilt_deg(pose))
             drift = max(drift, float(np.linalg.norm(pose[:3] - initial[:3])))
             relative_drift = max(relative_drift, float(np.linalg.norm(self.relative_payload(pose) - relative)))
             angle = max(angle, float(np.rad2deg((Rotation.from_quat(pose[3:]) * Rotation.from_quat(initial[3:]).inv()).magnitude())))
         end = w.payload.get_transforms()[0].copy()
         if (drift > self.verify["maximum_hold_drift_m"] or relative_drift > self.verify["maximum_relative_drift_m"] or
                 angle > self.verify["maximum_hold_rotation_deg"] or self.contacts.external.get("hold") or
-                end[1] > self.front - self.verify["box_half_depth_m"]):
-            raise RejectedGrasp(f"Unstable or obstructed hold: drift={drift}, relative={relative_drift}, angle={angle}, box={end}")
+                carry_tilt > self.verify["maximum_carry_tilt_deg"] or clearance < self.verify["minimum_withdrawn_clearance_m"]):
+            raise RejectedGrasp(f"Unstable or obstructed hold: drift={drift:.4f} m, relative={relative_drift:.4f} m, "
+                                f"rotation={angle:.2f} deg, tilt={carry_tilt:.2f} deg, "
+                                f"rack clearance={clearance:.4f} m, contacts={self.contacts.external.get('hold', {})}")
         if any(pair[0] < -self.verify["maximum_rack_penetration_m"] for phase, pairs in self.contacts.rack.items()
                if phase != "reset" for pair in pairs.values()):
             raise RejectedGrasp(f"Robot penetrated the rack: {self.contacts.rack}")
@@ -307,6 +543,10 @@ class Episode:
                 "docked_base_xyzw": self.dock_base.tolist(), "final_box_xyzw": end.tolist(),
                 "lift_normal_m": lift, "hold_s": p["hold_s"], "max_hold_drift_m": drift,
                 "max_relative_drift_m": relative_drift, "max_rotation_drift_deg": angle,
+                "max_base_drift_m": self.max_base_drift, "max_base_yaw_drift_deg": self.max_base_yaw_drift,
+                "final_box_tilt_deg": self.box_tilt_deg(end), "max_carry_tilt_deg": carry_tilt,
+                "withdrawn_box_xyzw": withdrawn.tolist(),
+                "minimum_withdrawn_clearance_m": clearance,
                 "rack_contacts": self.contacts.rack, "payload_environment_contacts": self.contacts.external,
                 "gripper_contacts": self.contacts.grips, "phases": self.history,
                 "recorded_start_step": self.recorded_start_step, "recorded_end_step": self.recorded_end_step,
@@ -319,24 +559,30 @@ class Episode:
 
 
 class Preview:
-    """Capture a third-person video using an extra render product."""
+    """Capture a synchronized third-person preview, optionally with a detail view."""
 
-    def __init__(self, world, cfg, resources):
+    def __init__(self, world, cfg, resources, dual_view=False):
         from pxr import Gf, UsdGeom, UsdLux
 
         self.world, self.cfg = world, cfg
-        self.camera = UsdGeom.Camera.Define(world.stage, "/AutoGraspPreview/Camera")
-        self.transform = self.camera.MakeMatrixXform()
-        self.camera.CreateFocalLengthAttr(19.)
-        self.camera.CreateHorizontalApertureAttr(20.955)
+        self.views = []
         width, height = cfg["resolution"]
-        self.camera.CreateVerticalApertureAttr(20.955 * height / width)
-        self.camera.CreateClippingRangeAttr(Gf.Vec2f(.02, 30))
-        product = world.replicator.create.render_product(str(self.camera.GetPath()), (width, height))
-        resources.callback(product.destroy)
-        self.ann = world.replicator.AnnotatorRegistry.get_annotator("rgb")
-        self.ann.attach(product)
-        resources.callback(self.ann.detach, product)
+        specs = [("Overview", 19.)]
+        if dual_view:
+            specs.append(("GripDetail", 23.5))
+        for name, focal in specs:
+            camera = UsdGeom.Camera.Define(world.stage, f"/AutoGraspPreview/{name}")
+            transform = camera.MakeMatrixXform()
+            camera.CreateFocalLengthAttr(focal)
+            camera.CreateHorizontalApertureAttr(20.955)
+            camera.CreateVerticalApertureAttr(20.955 * height / width)
+            camera.CreateClippingRangeAttr(Gf.Vec2f(.02, 30))
+            product = world.replicator.create.render_product(str(camera.GetPath()), (width, height))
+            resources.callback(product.destroy)
+            ann = world.replicator.AnnotatorRegistry.get_annotator("rgb")
+            ann.attach(product)
+            resources.callback(ann.detach, product)
+            self.views.append((transform, ann))
         light = UsdLux.SphereLight.Define(world.stage, "/AutoGraspPreview/Fill")
         self.light = light.AddTranslateOp()
         light.CreateRadiusAttr(.25)
@@ -345,25 +591,36 @@ class Preview:
         self.writer = None
 
     def start(self, path, box):
-        """Point the preview at the selected box and open the temporary video."""
+        """Position both views and open the episode's temporary video."""
         from pxr import Gf
 
-        x, y, _ = map(float, box[:3])
-        self.transform.Set(Gf.Matrix4d(1).SetLookAt(Gf.Vec3d(x + 1.8, y - 1.48, 1.70),
-                                                   Gf.Vec3d(x, y - .45, .82), Gf.Vec3d(0, 0, 1)).GetInverse())
+        x, y, z = map(float, box[:3])
+        poses = [((x + 1.8, y - 1.48, 1.70), (x, y - .45, .82)),
+                 ((x + 1.35, y - .77, z + .80), (x, y - .18, z - .03))]
+        for (transform, _), (eye, focus) in zip(self.views, poses):
+            transform.Set(Gf.Matrix4d(1).SetLookAt(Gf.Vec3d(*eye), Gf.Vec3d(*focus),
+                                                   Gf.Vec3d(0, 0, 1)).GetInverse())
         self.light.Set(Gf.Vec3d(x + 1.3, y - .9, 2.4))
         self.count = 0
-        self.writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.cfg["fps"], tuple(self.cfg["resolution"]))
+        width, height = self.cfg["resolution"]
+        self.writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.cfg["fps"],
+                                      (width * len(self.views), height))
         if not self.writer.isOpened():
             raise RuntimeError("Could not initialize video writer")
 
     def capture(self, phase):
-        """Record every N synchronized renders at the selected preview rate."""
+        """Record all views from the same physics/render step."""
         self.count += 1
         if self.count % (self.world.config["simulation"]["capture_hz"] // self.cfg["fps"]):
             return
-        frame = cv2.cvtColor(np.asarray(self.ann.get_data())[:, :, :3], cv2.COLOR_RGB2BGR)
-        cv2.putText(frame, phase.replace("_", " ").upper(), (24, 38), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
+        images = [np.asarray(ann.get_data())[:, :, :3] for _, ann in self.views]
+        frame = cv2.cvtColor(np.concatenate(images, axis=1), cv2.COLOR_RGB2BGR)
+        label = phase.replace("_", " ").upper()
+        if len(self.views) == 2:
+            label = "OVERVIEW  |  " + label
+            cv2.putText(frame, "GRIP DETAIL", (self.cfg["resolution"][0] + 24, 38),
+                        cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.putText(frame, label, (24, 38), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255), 2, cv2.LINE_AA)
         self.writer.write(frame)
 
     def close(self):
@@ -377,10 +634,12 @@ def main():
     """Launch a batch of randomized grasp episodes in a single Isaac process."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "configs/auto_grasp.yaml")
+    parser.add_argument("--rack-design", help="Override the configured rackDesign variant")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--episodes", type=int, default=1)
     parser.add_argument("--max-attempts", type=int, help="Maximum attempts (default: four per requested episode)")
     parser.add_argument("--no-video", action="store_true")
+    parser.add_argument("--dual-view", action="store_true", help="Record overview and gripper detail side by side")
     parser.add_argument("--gui", action="store_true")
     args = parser.parse_args()
     if args.episodes < 1 or (args.max_attempts is not None and args.max_attempts < args.episodes):
@@ -388,6 +647,12 @@ def main():
     max_attempts = args.max_attempts if args.max_attempts is not None else 4 * args.episodes
     cfg_path = args.config.resolve()
     settings = yaml.safe_load(cfg_path.read_text())
+    if args.rack_design is not None:
+        settings["rack_design"] = args.rack_design
+    rack = settings["rack_design"]
+    settings["randomization"].update(settings.get("rack_randomization_overrides", {}).get(rack, {}))
+    settings["planning"].update(settings.get("rack_planning_overrides", {}).get(rack, {}))
+    settings["shelf"] = settings.get("rack_shelf_overrides", {}).get(rack, settings["shelf"])
     config = load_config(cfg_path.parent / settings["teleop_config"])
     config["simulation"].update(headless=not args.gui, settle_steps=120, contact_reports=True)
     config["scene"]["rack_design"] = settings["rack_design"]
@@ -399,13 +664,21 @@ def main():
     rng = np.random.default_rng(args.seed)
     recorder = Recorder(config)
     attempts = []
+    # Kit intercepts sys.stderr during startup; use the original terminal stream.
+    print("Initializing Isaac Sim...", file=sys.__stderr__, flush=True)
     with Workcell(config) as world, ExitStack() as resources:
-        preview = None if args.no_video else Preview(world, settings["video"], resources)
+        progress = resources.enter_context(tqdm(total=args.episodes, desc="Grasps", unit="episode",
+                                                dynamic_ncols=True, file=sys.__stderr__))
+        preview = None if args.no_video else Preview(world, settings["video"], resources, args.dual_view)
+        lighting = LightingRandomizer(world, settings.get("lighting_randomization"))
         initial_root, initial_payload = world.initial_pose.copy(), world.props[world.payload_path][1].copy()
         for attempt in range(max_attempts):
             if len(recorder.completed) >= args.episodes:
                 break
-            episode = Episode(world, recorder, settings, rng, preview)
+            progress.set_postfix(attempt=f"{attempt + 1}/{max_attempts}", rejected=attempt - len(recorder.completed))
+            progress.set_description("Grasps [reset]")
+            episode = Episode(world, recorder, settings, rng, preview, progress)
+            lights = lighting.sample(rng)
             try:
                 episode.randomize(initial_root, initial_payload)
                 recorder.start(world.generation)
@@ -414,13 +687,17 @@ def main():
                 result = episode.run()
                 if preview:
                     preview.close()
-                result.update(seed=args.seed, attempt=attempt + 1, frames=recorder.frames)
+                result.update(seed=args.seed, attempt=attempt + 1, frames=recorder.frames,
+                              docking_standoff_m=episode.docking_standoff, lighting=lights)
                 (recorder.episode / "auto_grasp.json").write_text(json.dumps(result, indent=2) + "\n")
                 path = recorder.save(success=True)
                 if path is None:
                     raise RejectedGrasp("Recorded clip was too short")
                 attempts.append({"attempt": attempt + 1, "success": True, "file": str(path.relative_to(recorder.session)),
                                  "lift_normal_m": result["lift_normal_m"], "max_hold_drift_m": result["max_hold_drift_m"],
+                                 "max_base_drift_m": result["max_base_drift_m"], "max_base_yaw_drift_deg": result["max_base_yaw_drift_deg"],
+                                 "minimum_withdrawn_clearance_m": result["minimum_withdrawn_clearance_m"],
+                                 "final_box_tilt_deg": result["final_box_tilt_deg"],
                                  "frames": result["frames"], "recorded_duration_s": result["recorded_duration_s"]})
                 print("SAVED", path, "LIFT_M", result["lift_normal_m"], "HOLD_DRIFT_M", result["max_hold_drift_m"], flush=True)
             except RejectedGrasp as error:
@@ -433,13 +710,22 @@ def main():
                 recorder.cancel()
                 episode.contacts.subscription = None
                 if recorder.session is not None and attempts and attempts[-1]["attempt"] == attempt + 1:
-                    attempts[-1].update(initial_box_xyzw=episode.box.tolist(), initial_base_xyzw=episode.start_base.tolist())
-                    summary = {"seed": args.seed, "attempts": len(attempts), "successes": len(recorder.completed),
+                    attempts[-1].update(initial_box_xyzw=episode.box.tolist(), initial_base_xyzw=episode.start_base.tolist(),
+                                        docking_standoff_m=episode.docking_standoff, lighting=lights)
+                    if hasattr(episode, "dock_base"):
+                        attempts[-1]["docked_base_xyzw"] = episode.dock_base.tolist()
+                    summary = {"seed": args.seed, "rack_design": settings["rack_design"], "attempts": len(attempts), "successes": len(recorder.completed),
                                "success_rate": len(recorder.completed) / len(attempts), "results": attempts}
                     (recorder.session / "batch_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
                     print("BATCH", len(recorder.completed), "/", len(attempts), flush=True)
+                    progress.set_postfix(attempt=f"{attempt + 1}/{max_attempts}",
+                                         rejected=len(attempts) - len(recorder.completed),
+                                         success_rate=f"{summary['success_rate']:.1%}")
+                    progress.update(len(recorder.completed) - progress.n)
         if len(recorder.completed) < args.episodes:
             raise RuntimeError(f"Only {len(recorder.completed)} of {args.episodes} requested grasps succeeded")
+        progress.set_description("Grasps [complete]")
+        print("SESSION", recorder.session, flush=True)
 
 
 if __name__ == "__main__":

@@ -4498,6 +4498,67 @@ def Xform "World" (
         }
     }
     variantSet "rackDesign" = {
+        "flat50" {
+            over "Stations"
+            {
+                over "Source"
+                {
+                    over "Rack" (
+                        prepend references = @props/rack_flat50.usda@
+                    )
+                    {
+                    }
+
+                    over "TransferCrate"
+                    {
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        double3 xformOp:translate = (0.3, -0.07200000000000004, 0.7232000000000001)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+
+                    over "ReserveLeft" (
+                        active = true
+                    )
+                    {
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        double3 xformOp:translate = (-0.3, -0.07200000000000004, 1.2662)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+
+                    over "ReserveCenter" (
+                        active = false
+                    )
+                    {
+                    }
+
+                    over "ReserveRight" (
+                        active = true
+                    )
+                    {
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        double3 xformOp:translate = (0.3, -0.07200000000000004, 1.2662)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+                }
+
+                over "Target"
+                {
+                    over "Rack" (
+                        prepend references = @props/rack_flat50.usda@
+                    )
+                    {
+                    }
+
+                    over "DropSlot"
+                    {
+                        quatd xformOp:orient = (1, 0, 0, 0)
+                        double3 xformOp:translate = (0.3, -0.07200000000000004, 0.7232000000000001)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+                }
+            }
+
+        }
         "tilt15" {
             over "Stations"
             {
@@ -4736,6 +4797,67 @@ def Xform "World" (
                     {
                         quatd xformOp:orient = (0.9762960071199334, 0.21643961393810288, 0, 0)
                         double3 xformOp:translate = (0.3, -0.0875905848977826, 0.680124583875493)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+                }
+            }
+
+        }
+        "tilt42" {
+            over "Stations"
+            {
+                over "Source"
+                {
+                    over "Rack" (
+                        prepend references = @props/rack_tilt42.usda@
+                    )
+                    {
+                    }
+
+                    over "TransferCrate"
+                    {
+                        quatd xformOp:orient = (0.9335804264972017, 0.35836794954530027, 0, 0)
+                        double3 xformOp:translate = (0.3, -0.11464335750476305, 0.8868897443174866)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+
+                    over "ReserveLeft" (
+                        active = true
+                    )
+                    {
+                        quatd xformOp:orient = (0.9335804264972017, 0.35836794954530027, 0, 0)
+                        double3 xformOp:translate = (-0.3, -0.11464335750476305, 1.1848897443174864)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+
+                    over "ReserveCenter" (
+                        active = false
+                    )
+                    {
+                    }
+
+                    over "ReserveRight" (
+                        active = true
+                    )
+                    {
+                        quatd xformOp:orient = (0.9335804264972017, 0.35836794954530027, 0, 0)
+                        double3 xformOp:translate = (0.3, -0.11464335750476305, 1.1848897443174864)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+                    }
+                }
+
+                over "Target"
+                {
+                    over "Rack" (
+                        prepend references = @props/rack_tilt42.usda@
+                    )
+                    {
+                    }
+
+                    over "DropSlot"
+                    {
+                        quatd xformOp:orient = (0.9335804264972017, 0.35836794954530027, 0, 0)
+                        double3 xformOp:translate = (0.3, -0.11464335750476305, 0.8868897443174866)
                         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
                     }
                 }

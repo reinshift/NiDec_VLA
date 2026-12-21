@@ -112,10 +112,13 @@ class Rack:
         """Build four uprights with a recessed front pair for the grippers."""
         width, depth = self.width, self.depth
         post_y = depth / 2 - 0.025
-        front_post_y = -depth / 2 + self.common["front_post_setback_m"]
+        front_post_y = -depth / 2 + self.spec.get("front_post_setback_m", self.common["front_post_setback_m"])
         front_height = max(self.common["minimum_frame_height_m"] - 0.20,
                            self.origins[-1, 2] + (front_post_y - self.origins[-1, 1])
                            * np.tan(np.deg2rad(self.angle)) + 0.075)
+        # On horizontal shelves, align the 40 mm rear supports with the beam
+        # underside so the specified net height also applies at the rear edge.
+        support_z = -0.027 if self.angle else 0.020 - self.common["beam_depth_m"]
         parts = []
         for index, x in enumerate((-width / 2 + 0.023, width / 2 - 0.023)):
             parts.extend([
@@ -126,7 +129,7 @@ class Rack:
                        (0.046, 0.050, front_height - 0.105)),
             ])
         for level, origin in enumerate(self.origins):
-            rear = origin + self.rotation.apply([0, self.tray_depth - 0.023, -0.027])
+            rear = origin + self.rotation.apply([0, self.tray_depth - 0.023, support_z])
             length = post_y - rear[1] + 0.025
             supports = (-width / 2 + 0.023, width / 2 - 0.023)
             for index, x in enumerate(supports):
@@ -137,7 +140,7 @@ class Rack:
             Cuboid("RearTopCrossbar", (0, post_y, self.height - 0.025), (width - 0.092, 0.050, 0.050)),
         ])
         for level, origin in enumerate(self.origins):
-            rear_z = (origin + self.rotation.apply([0, self.tray_depth - 0.023, -0.027]))[2]
+            rear_z = (origin + self.rotation.apply([0, self.tray_depth - 0.023, support_z]))[2]
             parts.append(Cuboid(f"RearCrossbar{level}", (0, post_y, rear_z),
                                 (width - 0.092, 0.050, 0.040)))
         return parts
@@ -167,13 +170,22 @@ def frame_clearances(bounds, offsets, rotation, origin, frame_bounds):
     Short continuous subsegments avoid inflating a diagonal withdrawal into
     one large world-aligned box. Each subsegment still encloses its full sweep.
     """
-    start, end = rotation.apply(offsets) + origin
+    return translation_clearances(aligned_bounds(bounds, rotation, np.zeros(3)),
+                                  rotation.apply(offsets) + origin, frame_bounds)
+
+
+def translation_clearances(bounds, offsets, obstacles):
+    """Return signed clearances for the complete translation of an aligned box.
+
+    Each short segment encloses the continuous path, including diagonal
+    motions expressed in the inclined shelf's coordinate frame.
+    """
+    start, end = offsets
     steps = max(1, int(np.ceil(np.linalg.norm(end - start) / 0.005)))
     centers = np.linspace(start, end, steps + 1)
-    initial = aligned_bounds(bounds, rotation, np.zeros(3))
-    lows = initial[0] + np.minimum(centers[:-1], centers[1:])
-    highs = initial[1] + np.maximum(centers[:-1], centers[1:])
-    gaps = np.maximum(frame_bounds[None, :, 0] - highs[:, None], lows[:, None] - frame_bounds[None, :, 1])
+    lows = bounds[0] + np.minimum(centers[:-1], centers[1:])
+    highs = bounds[1] + np.maximum(centers[:-1], centers[1:])
+    gaps = np.maximum(obstacles[None, :, 0] - highs[:, None], lows[:, None] - obstacles[None, :, 1])
     return gaps.max(axis=-1).min(axis=0)
 
 
@@ -248,7 +260,8 @@ def validate_clearance(rack, tools):
     tool_min = (float("inf"), "")
     payload_min = (float("inf"), "")
     box_half = rack.box / 2
-    lift = rack.common["lift_clearance_m"]
+    lift = rack.spec.get("lift_clearance_m", rack.common["lift_clearance_m"])
+    horizontal = rack.spec.get("approach_horizontal", False)
     withdrawn_y = -box_half[1] - rack.common["withdrawal_margin_m"]
     extension = (BOX_SIZE[0] - rack.box[0]) / 2
     fixed_parts = [*rack.frame, *caster_collision_parts((rack.width, rack.depth))]
@@ -258,26 +271,51 @@ def validate_clearance(rack, tools):
         inv = rotation.inv()
         for slot in rack.tier_slots[level]:
             obstacles = []
+            lift_obstacles = []
             for other_level, other_origin in enumerate(rack.origins):
                 shift = inv.apply(other_origin - origin)
                 relative = inv * rack.rotations[other_level]
-                obstacles.extend((f"Tier{other_level + 1}/{part.name}", aligned_bounds(part.bounds, relative, shift))
-                                 for part in rack.trays[other_level])
+                tray_obstacles = [(f"Tier{other_level + 1}/{part.name}", aligned_bounds(part.bounds, relative, shift))
+                                  for part in rack.trays[other_level]]
+                obstacles.extend(tray_obstacles)
+                if other_level != level:
+                    lift_obstacles.extend(tray_obstacles)
                 for other_slot in rack.tier_slots[other_level]:
                     if other_level == level and other_slot == slot:
                         continue
                     ctr = np.array([other_slot, rack.box_y, box_half[2]])
                     box = aligned_bounds(np.array([ctr - box_half, ctr + box_half]), relative, shift)
-                    obstacles.append((f"Tier{other_level + 1}/Box{other_slot:+.3f}", box))
+                    obstacle = (f"Tier{other_level + 1}/Box{other_slot:+.3f}", box)
+                    obstacles.append(obstacle)
+                    lift_obstacles.append(obstacle)
+            obstacle_bounds = np.array([solid for _, solid in obstacles])
             y = rack.box_y + TOOL_Y
-            poses = [(OPEN_SPREAD, -0.40, 0), (OPEN_SPREAD, y, 0),
-                     (GRIP_SPREAD, y, 0), (GRIP_SPREAD, y, lift), (GRIP_SPREAD, withdrawn_y + TOOL_Y, lift)]
+            ctr = np.array([slot, rack.box_y, box_half[2] + lift])
+            if horizontal:
+                approach = inv.apply([0, -0.40, 0])
+                # First follow the inclined deck until the crate's rear edge
+                # clears the deck front, then withdraw horizontally.
+                theta = np.deg2rad(rack.angle)
+                distance = rack.box_y + box_half[1] - lift * np.tan(theta) + 0.005 / np.cos(theta)
+                down = np.array([0, -distance, 0])
+                out = inv.apply([0, -0.16, 0])
+                poses = [(OPEN_SPREAD, y + approach[1], approach[2]), (OPEN_SPREAD, y, 0),
+                         (GRIP_SPREAD, y, 0), (GRIP_SPREAD, y, lift),
+                         (GRIP_SPREAD, y + down[1], lift),
+                         (GRIP_SPREAD, y + down[1] + out[1], lift + out[2])]
+                payload_paths = [(ctr - [0, 0, lift], ctr, lift_obstacles), (ctr, ctr + down, obstacles),
+                                 (ctr + down, ctr + down + out, obstacles)]
+            else:
+                poses = [(OPEN_SPREAD, -0.40, 0), (OPEN_SPREAD, y, 0),
+                         (GRIP_SPREAD, y, 0), (GRIP_SPREAD, y, lift), (GRIP_SPREAD, withdrawn_y + TOOL_Y, lift)]
+                end = ctr.copy()
+                end[1] = withdrawn_y
+                payload_paths = [(ctr, end, obstacles)]
             for sign, name, bounds in tools:
                 for start, end in zip(poses[:-1], poses[1:]):
                     offsets = np.array([[slot + sign * (span - extension), py, TOOL_Z + pz] for span, py, pz in (start, end)])
-                    swept = np.array([bounds[0] + offsets.min(axis=0), bounds[1] + offsets.max(axis=0)])
-                    for target, solid in obstacles:
-                        gap = axis_clearance(swept, solid)
+                    gaps = translation_clearances(bounds, offsets, obstacle_bounds)
+                    for (target, _), gap in zip(obstacles, gaps):
                         if gap < tool_min[0]:
                             tool_min = (gap, f"Tier{level + 1}/{name} vs {target}")
                     gaps = frame_clearances(bounds, offsets, rotation, origin, frame_bounds)
@@ -287,23 +325,20 @@ def validate_clearance(rack, tools):
                     floor_gap = aligned_bounds(bounds, rotation, origin)[0, 2] + rotation.apply(offsets)[:, 2].min()
                     if floor_gap < tool_min[0]:
                         tool_min = (floor_gap, f"Tier{level + 1}/{name} vs floor")
-            ctr = np.array([slot, rack.box_y, box_half[2] + lift])
-            end = ctr.copy()
-            end[1] = withdrawn_y
-            swept = np.array([np.minimum(ctr, end) - box_half, np.maximum(ctr, end) + box_half])
-            for target, solid in obstacles:
-                gap = axis_clearance(swept, solid)
-                if gap < payload_min[0]:
-                    payload_min = (gap, f"Tier{level + 1}/payload vs {target}")
-            gaps = frame_clearances(np.array([-box_half, box_half]), np.array([ctr, end]),
-                                    rotation, origin, frame_bounds)
-            for part, gap in zip(fixed_parts, gaps):
-                if gap < payload_min[0]:
-                    payload_min = (gap, f"Tier{level + 1}/payload vs {part.name}")
-            floor_gap = (aligned_bounds(np.array([-box_half, box_half]), rotation, origin)[0, 2]
-                         + rotation.apply([ctr, end])[:, 2].min())
-            if floor_gap < payload_min[0]:
-                payload_min = (floor_gap, f"Tier{level + 1}/payload vs floor")
+            box_bounds = np.array([-box_half, box_half])
+            for start, end, solids in payload_paths:
+                offsets = np.array([start, end])
+                gaps = translation_clearances(box_bounds, offsets, np.array([solid for _, solid in solids]))
+                for (target, _), gap in zip(solids, gaps):
+                    if gap < payload_min[0]:
+                        payload_min = (gap, f"Tier{level + 1}/payload vs {target}")
+                gaps = frame_clearances(box_bounds, offsets, rotation, origin, frame_bounds)
+                for part, gap in zip(fixed_parts, gaps):
+                    if gap < payload_min[0]:
+                        payload_min = (gap, f"Tier{level + 1}/payload vs {part.name}")
+                floor_gap = aligned_bounds(box_bounds, rotation, origin)[0, 2] + rotation.apply(offsets)[:, 2].min()
+                if floor_gap < payload_min[0]:
+                    payload_min = (floor_gap, f"Tier{level + 1}/payload vs floor")
     return tool_min, payload_min
 
 
@@ -402,6 +437,8 @@ def write_rack(name, rack):
     root.CreateAttribute("rack:shelfSurfaceHeights", Sdf.ValueTypeNames.DoubleArray, custom=True).Set(Vt.DoubleArray(rack.origins[:, 2]))
     root.CreateAttribute("rack:angleDeg", Sdf.ValueTypeNames.Double, custom=True).Set(rack.angle)
     root.CreateAttribute("rack:frontRowCapacity", Sdf.ValueTypeNames.Int, custom=True).Set(rack.capacity)
+    if "net_height_m" in rack.spec:
+        root.CreateAttribute("rack:netHeightM", Sdf.ValueTypeNames.Double, custom=True).Set(rack.spec["net_height_m"])
     UsdGeom.Xform.Define(stage, "/DispatchRack/Structure")
     for part in rack.frame:
         add_cuboid(stage, f"/DispatchRack/Structure/{part.name}", part, root.GetPath())
@@ -453,7 +490,9 @@ def adjust_station_positions(stage, rack, old_footprints):
     """Keep each aisle-facing rack edge fixed and resize its floor markings."""
     for name, label in (("Source", "A"), ("Target", "B")):
         station = stage.GetPrimAtPath(f"/World/Stations/{name}")
-        previous_depth = np.diff(old_footprints[name][:, 1])[0]
+        previous_width, previous_depth = old_footprints[name][1] - old_footprints[name][0]
+        if np.allclose([previous_width, previous_depth], [rack.width, rack.depth], atol=1e-6, rtol=0):
+            continue
         local_y = UsdGeom.XformCache().GetLocalToWorldTransform(station).TransformDir(Gf.Vec3d(0, 1, 0))
         translation = station.GetAttribute("xformOp:translate")
         position = translation.Get() + local_y * float((rack.depth - previous_depth) / 2)
@@ -535,7 +574,7 @@ def author_scene_variants(racks, default, old_footprints):
                 prim = stage.GetPrimAtPath(f"/World/Stations/{station}/Rack")
                 prim.GetReferences().ClearReferences()
                 prim.GetReferences().AddReference(f"props/rack_{name}.usda")
-            transfer_level = 1 if len(rack.origins) >= 3 else 0
+            transfer_level = len(rack.origins) - 2
             reserve_level = transfer_level + 1
             transfer_slot = rack.slots[len(rack.slots) // 2]
             for station, crate_name in (("Source", "TransferCrate"), ("Target", "DropSlot")):
@@ -586,11 +625,13 @@ def main():
             "vertical_pitch_m": rack.pitch, "stagger_m": 0.0,
             "tool_clearance_m": tool[0], "tool_limiting_pair": tool[1],
             "payload_clearance_m": payload[0], "payload_limiting_pair": payload[1],
-            "tool_clearance_ok": tool[0] >= config["recommended_tool_clearance_m"],
-            "vertical_projection_clear": vertical[0] > 0,
+            "tool_clearance_ok": bool(tool[0] >= config["recommended_tool_clearance_m"]),
+            "vertical_projection_clear": bool(vertical[0] > 0),
             "vertical_projection_gap_m": vertical[0] if np.isfinite(vertical[0]) else None,
             "vertical_limiting_pair": vertical[1],
         }
+        if "net_height_m" in rack.spec:
+            report[name]["net_height_m"] = rack.spec["net_height_m"]
         print(name, f"height={rack.height:.3f} m", f"tool clearance={tool[0]*1000:.1f} mm",
               f"payload clearance={payload[0]*1000:.1f} mm", f"vertical projection={vertical[0]*1000:.1f} mm", flush=True)
         write_preview(name, rack, asset)
