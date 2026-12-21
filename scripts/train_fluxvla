@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -10,10 +11,12 @@ import re
 import runpy
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPE = ROOT / "configs/fluxvla/pi05_tron2_transfer.py"
+RECIPE = ROOT / "training/recipe.py"
+DEFAULT_CONFIG = ROOT / "configs/fluxvla/transfer.yaml"
 
 
 def check_dataset(root, fps, cameras, action_dim):
@@ -44,7 +47,7 @@ def check_dataset(root, fps, cameras, action_dim):
         if feature["shape"] != [action_dim] or feature["names"] != layout["names"]:
             raise ValueError(f"{root}: invalid {key} layout")
     if layout["frame"] != "absolute" or layout["relative_indices"]:
-        raise ValueError(f"{root}: expected recorded absolute targets and base velocities")
+        raise ValueError(f"{root}: expected absolute recorded action targets")
     if any(info["features"][camera]["dtype"] != "video" for camera in cameras):
         raise ValueError(f"{root}: expected all three video features")
 
@@ -117,43 +120,146 @@ def check_dataset(root, fps, cameras, action_dim):
     return replacements if has_pauses else {}
 
 
-def dataset_view(root, destination, replacements):
-    """Link the source data and add pause boundaries to the training metadata.
+def dataset_view(root, destination, replacements, policy_channels, fraction, seed):
+    """Create episode-isolated 16-channel training and validation views.
 
     Args:
         root: Original LeRobot dataset.
-        destination: Location for the metadata view inside the run directory.
+        destination: Location for the projected split datasets.
         replacements: Episode parquet tables with the original prompt per segment.
+        policy_channels: Ordered joint and gripper names expected by the policy.
+        fraction: Fraction of complete episodes assigned to training.
+        seed: Reproducible episode split seed.
 
     Returns:
-        The original dataset path or the derived view used by FluxVLA.
+        Training dataset path. Validation is written in its sibling directory.
     """
-    if not replacements:
-        return root
+    import numpy as np
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
-    destination.mkdir()
-    for folder in ("data", "videos"):
-        (destination / folder).symlink_to(root / folder, target_is_directory=True)
-    for path in (root / "meta").rglob("*"):
-        if not path.is_file():
+    info = json.loads((root / "meta/info.json").read_text())
+    names = info["features"]["action"]["names"]
+    indices = [names.index(name) for name in policy_channels]
+    keys = ("observation.state", "action")
+    table = pa.concat_tables([pq.read_table(path) for path in sorted((root / "data").rglob("*.parquet"))])
+    table = table.sort_by([("index", "ascending")])
+    episode_ids = table["episode_index"].to_numpy()
+    values = {key: np.stack(table[key].to_pylist())[:, indices].astype(np.float32) for key in keys}
+    rows = []
+    for path in sorted((root / "meta/episodes").rglob("*.parquet")):
+        metadata = replacements[path] if path in replacements else pq.read_table(path)
+        rows.extend(metadata.to_pylist())
+    rows = sorted(rows, key=lambda row: row["episode_index"])
+    ids = np.array([row["episode_index"] for row in rows])
+    if not len(ids) or not 0 < fraction <= 1:
+        raise ValueError("Expected nonempty episodes and train_fraction in (0, 1]")
+    count = len(ids) if len(ids) == 1 or fraction == 1 else max(1, int(len(ids) * fraction))
+    permutation = np.random.default_rng(seed).permutation(ids)
+    training = sorted(map(int, permutation[:count]))
+    validation = sorted(map(int, permutation[count:]))
+    row_by_id = {row["episode_index"]: row for row in rows}
+
+    destination.mkdir(parents=True)
+    for split, selected in (("train", training), ("validation", validation)):
+        if not selected:
             continue
-        target = destination / path.relative_to(root)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if path in replacements:
-            pq.write_table(replacements[path], target)
-        else:
-            target.symlink_to(path)
-    return destination
+        view = destination / split
+        (view / "meta/episodes/chunk-000").mkdir(parents=True)
+        (view / "data/chunk-000").mkdir(parents=True)
+        (view / "videos").symlink_to(root / "videos", target_is_directory=True)
+        (view / "meta/tasks.parquet").symlink_to(root / "meta/tasks.parquet")
+        mask = np.isin(episode_ids, selected)
+        data = table.filter(pa.array(mask)).replace_schema_metadata(None)
+        lengths = [row_by_id[i]["length"] for i in selected]
+        if not np.array_equal(episode_ids[mask], np.repeat(selected, lengths)):
+            raise ValueError(f"{split}: frame parquet is inconsistent with episode metadata")
+        stats = {}
+        for key in keys:
+            projected = values[key][mask]
+            data = data.set_column(data.schema.get_field_index(key), key,
+                                   pa.FixedSizeListArray.from_arrays(pa.array(projected.ravel()), len(indices)))
+            stats[key] = {"min": projected.min(0).tolist(), "max": projected.max(0).tolist(),
+                          "mean": projected.mean(0, dtype=np.float64).tolist(),
+                          "std": projected.std(0, dtype=np.float64).tolist(),
+                          "q01": np.quantile(projected, .01, axis=0).tolist(),
+                          "q99": np.quantile(projected, .99, axis=0).tolist(), "count": [len(projected)]}
+        total = data.num_rows
+        for key, replacement in (("index", np.arange(total)),
+                                 ("episode_index", np.repeat(np.arange(len(selected)), lengths))):
+            data = data.set_column(data.schema.get_field_index(key), key, pa.array(replacement, type=pa.int64()))
+        pq.write_table(data, view / "data/chunk-000/file-000.parquet")
+
+        offset, metadata_rows = 0, []
+        for i, original in enumerate(selected):
+            row = dict(row_by_id[original])
+            for key, value in list(row.items()):
+                if key.startswith(("stats/observation.state/", "stats/action/")) and not key.endswith("/count"):
+                    row[key] = [value[j] for j in indices]
+                elif key.startswith(("stats/index/", "stats/episode_index/")):
+                    row.pop(key)  # These indices are remapped in this training view.
+            if "measured_state_mask" in row:
+                row["measured_state_mask"] = [row["measured_state_mask"][j] for j in indices]
+            row.update(episode_index=i, source_episode_index=original,
+                       dataset_from_index=offset, dataset_to_index=offset + lengths[i])
+            row.update({"data/chunk_index": 0, "data/file_index": 0,
+                        "meta/episodes/chunk_index": 0, "meta/episodes/file_index": 0})
+            offset += lengths[i]
+            metadata_rows.append(row)
+        pq.write_table(pa.Table.from_pylist(metadata_rows), view / "meta/episodes/chunk-000/file-000.parquet")
+
+        split_info = json.loads(json.dumps(info))
+        split_info.update(total_episodes=len(selected), total_frames=total, total_chunks=1,
+                          splits={"train": f"0:{len(selected)}"})
+        for key in keys:
+            split_info["features"][key].update(shape=[len(indices)], names=list(policy_channels))
+        (view / "meta/info.json").write_text(json.dumps(split_info, indent=2) + "\n")
+        (view / "meta/stats.json").write_text(json.dumps(stats, indent=2) + "\n")
+        (view / "meta/action_space.json").write_text(json.dumps({
+            "frame": "absolute", "mode": None, "names": list(policy_channels),
+            "relative_indices": [], "relative_names": [], "keep_absolute_keys": list(policy_channels),
+        }, indent=2) + "\n")
+        print(f"{split}: {len(selected)} episodes, {total} frames, {len(indices)} channels", flush=True)
+    (destination / "split.json").write_text(json.dumps({"seed": seed, "train": training,
+                                                         "validation": validation}, indent=2) + "\n")
+    return destination / "train"
+
+
+def create_work_dir(work_dir, checkpoint_output_root=None):
+    """Create the run directory and optionally link its checkpoint storage.
+
+    Args:
+        work_dir: Local directory for training metadata and logs.
+        checkpoint_output_root: Absolute directory for checkpoint files, or None.
+    """
+    work_dir.mkdir(parents=True, exist_ok=False)
+    if checkpoint_output_root is None:
+        return
+    checkpoint_dir = Path(checkpoint_output_root) / work_dir.name
+    try:
+        checkpoint_dir.mkdir(parents=True, exist_ok=False)
+    except OSError:
+        work_dir.rmdir()
+        raise
+    try:
+        (work_dir / "checkpoints").symlink_to(checkpoint_dir, target_is_directory=True)
+    except OSError:
+        checkpoint_dir.rmdir()
+        work_dir.rmdir()
+        raise
+    print(f"Checkpoints will be saved to {checkpoint_dir}", flush=True)
 
 
 def main():
     """Load the NiDec YAML and either check data or start upstream training."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=RECIPE.with_name("transfer.yaml"))
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--dataset", type=Path, help="Override dataset_root for this invocation")
     parser.add_argument("--name", default=datetime.now().strftime("transfer-%Y%m%d-%H%M%S"))
+    parser.add_argument("--mode", choices=("lora", "full", "expert"),
+                        help="Override the configured PI0.5 fine-tuning mode")
     parser.add_argument("--check", action="store_true", help="Check the dataset on CPU and exit")
+    parser.add_argument("--smoke", action="store_true", help="Run a 10-step training and checkpoint test")
     args = parser.parse_args()
     if not re.fullmatch(r"[\w][\w.-]*", args.name):
         parser.error("--name must be a single directory name")
@@ -162,20 +268,49 @@ def main():
         import yaml
 
         config = yaml.safe_load(args.config.read_text())
+        training = config["training"]
+        if args.mode:
+            training["mode"] = args.mode
+        training.update(training.get("mode_overrides", {}).get(training["mode"], {}))
         for key in ("fluxvla_root", "dataset_root", "checkpoint_dir", "output_root"):
             config[key] = str((ROOT / Path(config[key]).expanduser()).resolve())
+        if config.get("checkpoint_output_root"):
+            config["checkpoint_output_root"] = str(
+                (ROOT / Path(config["checkpoint_output_root"]).expanduser()).resolve())
         dataset_root = args.dataset.resolve() if args.dataset else Path(config["dataset_root"])
         config["dataset_root"] = str(dataset_root)
         recipe = runpy.run_path(str(RECIPE))
         replacements = check_dataset(dataset_root, config["data"]["fps"], recipe["CAMERAS"],
-                                     recipe["ACTION_DIM"])
+                                     recipe["SOURCE_ACTION_DIM"])
+        if args.smoke:
+            config["training"].update(max_steps=10, save_every_steps=10, warmup_steps=1,
+                                      batch_size=1, gradient_accumulation=1)
+            evaluation = config.get("evaluation", {})
+            if evaluation.get("every_steps", 0) > 0:
+                evaluation.update(every_steps=10, samples_per_episode=1)
+        options = (recipe["POLICY_CHANNELS"], config["data"]["train_fraction"], config["data"]["split_seed"])
         if args.check:
+            with TemporaryDirectory(prefix="nidec-fluxvla-check-") as temp:
+                work_dir = Path(temp)
+                view = dataset_view(dataset_root, work_dir / "dataset", replacements, *options)
+                check_dataset(view, config["data"]["fps"], recipe["CAMERAS"], recipe["ACTION_DIM"])
+                if (view.parent / "validation").is_dir():
+                    check_dataset(view.parent / "validation", config["data"]["fps"], recipe["CAMERAS"], recipe["ACTION_DIM"])
+                effective = recipe["build_recipe"](config, view, Path(config["checkpoint_dir"]), work_dir, bool(replacements))
+                print(f"PI0.5 {effective['runner']['type']}: input and loss use {recipe['ACTION_DIM']} "
+                      f"arm/gripper channels; horizon={effective['model']['n_action_steps']}.", flush=True)
+                evaluator = effective["runner"].get("evaluator")
+                if evaluator:
+                    print(f"Validation: {len(evaluator['sample_indices'])} fixed windows every "
+                          f"{evaluator['eval_every']} optimizer steps.", flush=True)
             return 0
 
         upstream = Path(config["fluxvla_root"])
         train_script = upstream / "scripts/train.py"
         if not train_script.is_file():
             raise ValueError(f"FluxVLA source checkout required at {upstream}")
+        if config.get("logging", {}).get("swanlab", {}).get("enabled") and find_spec("swanlab") is None:
+            raise ImportError("SwanLab is enabled. Install it with: python -m pip install swanlab")
         checkpoint = Path(config["checkpoint_dir"])
         for name in ("model.safetensors", "tokenizer_config.json"):
             if not (checkpoint / name).is_file():
@@ -191,10 +326,9 @@ def main():
         if not 1 <= gpus <= torch.cuda.device_count():
             raise ValueError(f"Requested {gpus} GPUs, found {torch.cuda.device_count()}")
         work_dir = Path(config["output_root"]) / args.name
-        dataset_arg = work_dir / "dataset" if replacements else dataset_root
+        create_work_dir(work_dir, config.get("checkpoint_output_root") or None)
+        dataset_arg = dataset_view(dataset_root, work_dir / "dataset", replacements, *options)
         effective = recipe["build_recipe"](config, dataset_arg, checkpoint, work_dir, bool(replacements))
-        work_dir.mkdir(parents=True, exist_ok=False)
-        dataset_view(dataset_root, dataset_arg, replacements)
         (work_dir / "transfer.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
         recipe_path = work_dir / "fluxvla_config.json"
         recipe_path.write_text(json.dumps(effective, indent=2) + "\n")
@@ -202,8 +336,10 @@ def main():
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=upstream, text=True)
             (work_dir / "fluxvla_revision.txt").write_text(revision)
         env = os.environ.copy()
+        # FluxVLA's DDP runner also calls wandb.log independently of its metric tracker.
+        env["WANDB_MODE"] = "disabled"
         env["PYTHONPATH"] = os.pathsep.join(
-            [str(RECIPE.parent), *filter(None, [env.get("PYTHONPATH")])],
+            [str(ROOT), *filter(None, [env.get("PYTHONPATH")])],
         )
         return subprocess.call([
             sys.executable, "-m", "torch.distributed.run", "--standalone",

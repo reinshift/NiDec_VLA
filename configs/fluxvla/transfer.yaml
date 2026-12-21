@@ -1,23 +1,61 @@
 fluxvla_root: thirdparty/FluxVLA
-dataset_root: results/datasets/move_the_tote_from_rack_a_to_rack_b/claw_v3_sim_1
-checkpoint_dir: results/fluxvla/weights/pi05_base
+dataset_root: results/datasets/pick_up_the_single_blue_dispatch_tote_and_hold_it/claw_v3_sim_300
+checkpoint_dir: /mnt/data4t/limx-agent-lerobot/checkpoints/pi0.5/pi05_base
 output_root: results/fluxvla
+checkpoint_output_root: /mnt/data4t/NiDec_VLA/checkpoints
+
+logging:
+  swanlab:
+    enabled: true
+    project: NiDec_VLA
+    mode: online  # uses the current SwanLab login; local is also supported
+    public: false
+    on_online_error: offline
+    log_dir: swanlab  # relative to output_root
 
 data:
   fps: 30
   action_horizon: 50
-  video_backend: pyav
+  video_backend: torchcodec
+  train_fraction: 0.90
+  split_seed: 42
+
+evaluation:
+  every_steps: 1000  # 0 disables validation
+  samples_per_episode: 4
+  seed: 42
 
 training:
-  gpus: 1
+  gpus: 2
   batch_size: 1
-  workers: 2
-  gradient_accumulation: 1
-  max_steps: 100
-  save_every_steps: 100
-  warmup_steps: 10
-  learning_rate: 0.000025
-  min_learning_rate: 0.0000025
+  workers: 4
+  gradient_accumulation: 8
+  max_steps: 10000
+  save_every_steps: 1000
+  max_keep_ckpts: 3
+  warmup_steps: 500
+  learning_rate: 0.00005
+  min_learning_rate: 0.000005
   seed: 42
-  freeze_backbones: true
+  mode: lora  # lora, full, or expert (freeze vision, language, and multimodal projector)
+  lora_rank: 32
+  lora_alpha: 64
   gradient_checkpointing: true
+  mode_overrides:
+    full:
+      max_steps: 30000
+      save_every_steps: 5000
+      max_keep_ckpts: 6
+      warmup_steps: 1000
+      learning_rate: 0.000025
+      min_learning_rate: 0.0000025
+      # Dual 32 GiB GPUs: shard BF16 parameters and AdamW states.
+      # FSDP no_sync during accumulation can retain unsharded gradients.
+      gradient_accumulation: 1
+      pre_fsdp_param_dtype: bf16
+      keep_params_fp32: false
+      reduce_in_full_precision: false
+      openpi_fp32_flow: false
+    expert:
+      learning_rate: 0.000025
+      min_learning_rate: 0.0000025

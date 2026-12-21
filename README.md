@@ -75,31 +75,46 @@ scripts/mcap2lerobot \
 
 ### 4. 模型训练
 
-在项目根目录检出并安装 FluxVLA。训练使用独立的 `fluxvla` 环境。按上游安装说明选择适合显卡的 PyTorch 和 CUDA 版本。源码需要支持 LeRobot v3 的 `instruction_source` 和分段动作窗口。 [FluxVLA 安装说明](https://github.com/FluxVLA/FluxVLA/blob/main/README.md) · [分段训练接口](https://github.com/FluxVLA/FluxVLA/blob/main/docs/subtask_training.md)
+训练采用 FluxVLA 的 PI0.5，支持全参、LoRA 和仅动作专家微调。数据、基础权重及训练参数见 [configs/fluxvla/transfer.yaml](configs/fluxvla/transfer.yaml)。[FluxVLA 安装说明](https://github.com/FluxVLA/FluxVLA/blob/main/README.md) · [分段训练接口](https://github.com/FluxVLA/FluxVLA/blob/main/docs/subtask_training.md)
+
+<details>
+<summary>环境、基础权重和训练检查</summary>
 
 ```bash
 git submodule update --init thirdparty/FluxVLA
-```
+conda activate /data/robot/envs/fluxvla
+python -m pip install 'swanlab[dashboard]==0.10.7'
+swanlab login # 首次登录时执行
 
-在 [训练配置](configs/fluxvla/transfer.yaml) 设置数据、权重目录和训练参数。已有 PyTorch PI0.5 权重时，将 `checkpoint_dir` 指向同时包含 `model.safetensors` 和 tokenizer 文件的目录。需要下载时可使用 FluxVLA 发布的 `pi05_base`。 [PI0.5 基础权重](https://huggingface.co/limxdynamics/FluxVLAEngine/tree/main/pi05_base)
-
-<details>
-<summary>下载基础权重并检查训练配置</summary>
-
-```bash
-conda activate fluxvla
+# 已有 pi05_base 权重可跳过下载
 hf download limxdynamics/FluxVLAEngine --include 'pi05_base/*' \
-  --local-dir results/fluxvla/weights
-scripts/train_fluxvla --check
+  --local-dir /mnt/data4t/limx-agent-lerobot/checkpoints/pi0.5
+
+scripts/train_fluxvla --mode full --check
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  scripts/train_fluxvla --mode full --name transfer-smoke --smoke
 ```
+
+`checkpoint_dir` 指向包含 `model.safetensors` 和 tokenizer 文件的目录。`--check` 检查数据与配置，`--smoke` 运行 10 步训练。[PI0.5 基础权重](https://huggingface.co/limxdynamics/FluxVLAEngine/tree/main/pi05_base)
 
 </details>
 
+全参训练使用双卡 FSDP、BF16，默认训练 30,000 步，每 5,000 步保存 checkpoint。
+
 ```bash
-conda activate fluxvla
-scripts/train_fluxvla --name transfer-smoke
+conda activate /data/robot/envs/fluxvla
+CUDA_VISIBLE_DEVICES=0,1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  python -u scripts/train_fluxvla --mode full --name tote-pi05-full-30k
 ```
 
-`--check` 可在 `leisaac` 环境中运行。它检查三路视频、语言指令和 21 维动作布局。`--dataset` 可临时指定其他本地数据集。默认配置用于 100 步短跑，训练配置、统计和权重写入 `results/fluxvla/<训练名称>/`。如果录制含暂停，训练会在运行目录内生成只改元数据的数据集视图，保留原语言指令，并在暂停处截断动作窗口。正式训练请将 `dataset_root` 指向按原始回合划分好的训练集。
+`--mode` 可选 `full`、`lora`、`expert`，`--dataset` 可指定其他 LeRobot v3 数据集。训练使用双臂与夹具的 16 维状态和动作，按回合 9:1 划分训练集和验证集，含暂停的数据按标注截断动作窗口。默认每 1,000 步从每个验证回合取 4 个固定窗口计算 `val_loss`，使用训练集归一化参数。
+
+训练产物保存在 `results/fluxvla/<训练名称>/`，权重与优化器 checkpoint 保存在 `/mnt/data4t/NiDec_VLA/checkpoints/<训练名称>/`。
+
+SwanLab 默认在线记录 `loss`、`grad_norm`、`learning_rate` 和 `val_loss`，复用本机登录状态。网络异常时保存离线日志，可在恢复连接后同步。
+
+```bash
+swanlab sync "results/fluxvla/swanlab/<run目录>"
+```
 
 ### 5. 任务部署
