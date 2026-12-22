@@ -382,6 +382,18 @@ class Workcell:
         closing = self.targets[0, index] < (opened + closed) / 2
         self.targets[0, index] = closed if closing else opened
 
+    def command_clamp_opening(self, openings):
+        """Set continuous clamp targets in the same normalized units as LeRobot.
+
+        Args:
+            openings: Left and right gripper opening fractions in [0, 1].
+        """
+        openings = np.asarray(openings, dtype=float)
+        if openings.shape != (2,) or not np.isfinite(openings).all():
+            raise ValueError("Expected two finite gripper opening fractions")
+        opened, closed = self.limits[self.clamps].T
+        self.targets[0, self.clamps] = closed - (closed - opened) * np.clip(openings, 0., 1.)
+
     def hold(self, side=None):
         """Hold measured arm positions and stop chassis and lift on tracking loss.
 

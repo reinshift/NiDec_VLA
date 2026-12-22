@@ -12,12 +12,11 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from tqdm import tqdm
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from teleop.__main__ import load_config
-from teleop.grasp_planning import ArmKinematics, joint_path, pose_matrix
+from teleop.grasp_planning import ArmKinematics, approach_waypoints, joint_path, pose_matrix, solve_arms, tracked_tools
+from teleop.grasp_setup import Contacts, DockingError, dock_grasp, load_grasp_setup, sample_grasp_start
 from teleop.recorder import Recorder
 from teleop.simulation import Workcell
 
@@ -65,43 +64,6 @@ class LightingRandomizer:
         return result
 
 
-class Contacts:
-    """Collect PhysX contacts relevant to shelf clearance and payload support."""
-
-    def __init__(self, world):
-        from omni.physx import get_physx_simulation_interface
-        from pxr import PhysicsSchemaTools
-
-        self.world = world
-        self.convert_path = PhysicsSchemaTools.intToSdfPath
-        self.phase = "reset"
-        self.rack = {}
-        self.external = {}
-        self.grips = {}
-        self.subscription = get_physx_simulation_interface().subscribe_contact_report_events(self.callback)
-
-    def callback(self, headers, data):
-        """Track maximum penetration and number of points by phase and collider."""
-        for header in headers:
-            paths = [str(self.convert_path(getattr(header, key))) for key in
-                     ("actor0", "actor1", "collider0", "collider1")]
-            robot = any(p.startswith(self.world.robot_path + "/") for p in paths)
-            payload = any(p == self.world.payload_path or p.startswith(self.world.payload_path + "/") for p in paths)
-            if robot and any("/Rack/" in p for p in paths):
-                table = self.rack
-            elif robot and payload:
-                table = self.grips
-            elif payload and not robot:
-                table = self.external
-            else:
-                continue
-            key = " <> ".join(sorted(paths[2:]))
-            pair = table.setdefault(self.phase, {}).setdefault(key, [0., 0])
-            for i in range(header.contact_data_offset, header.contact_data_offset + header.num_contact_data):
-                pair[0] = min(pair[0], float(data[i].separation))
-                pair[1] += 1
-
-
 class Episode:
     """Randomize, plan, execute and record an individual attempt."""
 
@@ -132,18 +94,10 @@ class Episode:
         """Place the box on the actual sloped shelf and sample a nearby base start."""
         from pxr import UsdGeom
 
-        world, sample = self.world, self.settings["randomization"]
+        world = self.world
+        self.start = sample_grasp_start(world, self.settings, self.rng, root_pose, payload_pose)
+        origin, rotation = self.start.shelf_origin, self.start.shelf_rotation
         shelf = world.stage.GetPrimAtPath(self.settings["shelf"])
-        transform = UsdGeom.XformCache().GetLocalToWorldTransform(shelf)
-        quat = transform.ExtractRotationQuat()
-        rotation = Rotation.from_quat([*quat.GetImaginary(), quat.GetReal()])
-        origin = np.array(transform.ExtractTranslation())
-        slot = float(self.rng.choice(sample["slot_centers_m"]))
-        local = [slot + self.rng.uniform(-sample["box_x_jitter_m"], sample["box_x_jitter_m"]),
-                 self.rng.uniform(*sample["box_depth_range_m"]), sample["box_clearance_m"]]
-        pose = payload_pose.copy()
-        pose[0] = np.r_[origin + rotation.apply(local), rotation.as_quat()]
-        world.props[world.payload_path] = (world.payload, pose)
         self.shelf_origin = origin
         self.shelf_rotation = rotation
         trays = sorted(child.GetName() for child in shelf.GetParent().GetChildren() if child.GetName().startswith("Tray"))
@@ -153,21 +107,11 @@ class Episode:
             upper = shelf.GetParent().GetChild(trays[upper_index])
             upper_origin = np.array(UsdGeom.XformCache().GetLocalToWorldTransform(upper).ExtractTranslation())
             self.upper_front_y = rotation.inv().apply(upper_origin - origin)[1]
-        self.front = origin[1] - .025
+        self.front = self.start.front
         half_length, half_depth, box_height = np.array(self.verify["box_size_m"]) * [.5, .5, 1.]
         self.box_corners = np.array([[x, y, z] for x in (-half_length, half_length)
                                      for y in (-half_depth, half_depth) for z in (0., box_height)])
-        self.root = root_pose.copy()
-        docking_range = sample.get("docking_standoff_range_m")
-        self.docking_standoff = (float(self.rng.uniform(*docking_range)) if docking_range is not None
-                                 else float(sample["docking_standoff_m"]))
-        self.root[0, :3] = [pose[0, 0] + self.rng.uniform(-sample["base_x_jitter_m"], sample["base_x_jitter_m"]),
-                             self.front - self.rng.uniform(*sample["base_standoff_range_m"]),
-                             root_pose[0, 2] - sample["ready_lift_m"]]
-        yaw = 90 + self.rng.uniform(-sample["base_yaw_jitter_deg"], sample["base_yaw_jitter_deg"])
-        self.root[0, 3:] = Rotation.from_euler("z", yaw, degrees=True).as_quat()
-        world.initial_pose = self.root.copy()
-        world.reset()
+        self.docking_standoff = self.start.docking_standoff
         self.box = world.payload.get_transforms()[0].copy()
         self.tilt = Rotation.from_quat(self.box[3:])
         self.orientation = self.tilt * Rotation.from_euler("z", 90, degrees=True)
@@ -196,11 +140,7 @@ class Episode:
         elif track:
             # In contact, task-space feedback tracks the FK of the planned
             # joint samples, compensating deflection under gripper loads.
-            tools = []
-            for kin, angles in zip(self.kinematics, np.reshape(q, (2, 7))):
-                pose = kin.forward(angles)
-                tools.append(np.r_[pose[:3, 3], Rotation.from_matrix(pose[:3, :3]).as_quat()])
-            world.command(tools, mobile)
+            world.command(tracked_tools(self.kinematics, q), mobile)
         else:
             world.command_joints(q, mobile)
         for _ in range(self.stride):
@@ -232,20 +172,6 @@ class Episode:
         for _ in range(round(seconds * self.hz)):
             self.tick(q, mobile, track)
 
-    def drive(self, target_y):
-        """Use actual wheel drives to dock before starting the grasp."""
-        max_speed = self.world.config["control"]["max_base_speed_m_s"]
-        for _ in range(12 * self.hz):
-            position = self.world.body.get_root_transforms()[0, 1]
-            error = target_y - position
-            if abs(error) < .008:
-                break
-            speed = np.clip(2.0 * error, -self.plan["base_speed_m_s"], self.plan["base_speed_m_s"])
-            self.tick(mobile=(float(speed / max_speed), 0., 0.))
-        else:
-            raise RejectedGrasp("Chassis did not reach the docking waypoint")
-        self.wait(.4)
-
     def targets(self, spread, depth, height):
         """Compute mirrored tool poses from the measured box coordinate frame."""
         return [pose_matrix(self.box[:3] + self.tilt.apply([side * spread, depth, height]), self.orientation.as_quat())
@@ -253,11 +179,8 @@ class Episode:
 
     def solve(self, goals, seed):
         """Solve a pair of tool poses in the current moving base reference."""
-        base = self.world.body.get_link_transforms()[0, self.world.base]
-        inverse = np.linalg.inv(pose_matrix(base[:3], base[3:]))
         try:
-            return np.concatenate([kin.solve(inverse @ goal, q) for kin, goal, q in
-                                   zip(self.kinematics, goals, np.reshape(seed, (2, 7)))])
+            return solve_arms(self.world, self.kinematics, goals, seed)
         except ValueError as error:
             raise RejectedGrasp(str(error)) from error
 
@@ -472,23 +395,13 @@ class Episode:
         """Execute one randomized pick, verify a free-air hold and return metrics."""
         p, w = self.plan, self.world
         self.phase("dock")
-        self.drive(self.front - self.docking_standoff)
-        w.park_chassis(p["parking_wheel_stiffness_nm_rad"], p["parking_wheel_damping_nm_s_rad"])
-        self.wait(p["parking_settle_s"])
+        try:
+            dock_grasp(w, self.settings, self.start, lambda mobile: self.tick(mobile=mobile))
+        except DockingError as error:
+            raise RejectedGrasp(str(error)) from error
         self.dock_base = w.body.get_root_transforms()[0].copy()
-        opened, closed, depth, height = (p[key] for key in ("open_half_span_m", "grasp_half_span_m", "grasp_depth_m", "tool_height_m"))
-        horizontal_distance = p.get("horizontal_pregrasp_distance_m")
-        if horizontal_distance is None:
-            approach_goals = [self.targets(opened, y, height) for y in (p["pregrasp_depth_m"], -.15, depth)]
-        else:
-            # Keep the grasp orientation tilted, but approach at constant world
-            # height to avoid the deck above and the floor on steep shelves.
-            opened_goals = np.array(self.targets(opened, depth, height))
-            approach_goals = []
-            for distance in (horizontal_distance, horizontal_distance / 2, 0.):
-                poses = opened_goals.copy()
-                poses[:, 1, 3] -= distance
-                approach_goals.append(poses)
+        closed, depth, height = (p[key] for key in ("grasp_half_span_m", "grasp_depth_m", "tool_height_m"))
+        approach_goals = approach_waypoints(p, self.targets)
         self.move("pregrasp", approach_goals,
                   [p["approach_s"], p["approach_s"] / 2, p["approach_s"] / 2],
                   segment_names=["pregrasp", "approach", "approach"])
@@ -646,17 +559,7 @@ def main():
         parser.error("Request at least one episode and at least as many attempts as episodes")
     max_attempts = args.max_attempts if args.max_attempts is not None else 4 * args.episodes
     cfg_path = args.config.resolve()
-    settings = yaml.safe_load(cfg_path.read_text())
-    if args.rack_design is not None:
-        settings["rack_design"] = args.rack_design
-    rack = settings["rack_design"]
-    settings["randomization"].update(settings.get("rack_randomization_overrides", {}).get(rack, {}))
-    settings["planning"].update(settings.get("rack_planning_overrides", {}).get(rack, {}))
-    settings["shelf"] = settings.get("rack_shelf_overrides", {}).get(rack, settings["shelf"])
-    config = load_config(cfg_path.parent / settings["teleop_config"])
-    config["simulation"].update(headless=not args.gui, settle_steps=120, contact_reports=True)
-    config["scene"]["rack_design"] = settings["rack_design"]
-    config["robot"]["ready_positions_rad"]["lift_Joint"] = settings["randomization"]["ready_lift_m"]
+    settings, config = load_grasp_setup(cfg_path, args.rack_design, headless=not args.gui)
     config["recording"]["output_dir"] = str((cfg_path.parent / settings["output_dir"]).resolve())
     fps = settings["video"]["fps"]
     if not args.no_video and (fps <= 0 or config["simulation"]["capture_hz"] % fps):

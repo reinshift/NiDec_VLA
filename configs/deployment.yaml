@@ -1,0 +1,26 @@
+policy:
+  run_dir: ../results/fluxvla/tote-pi05-full-30k
+  checkpoint: latest-checkpoint.safetensors
+
+server:
+  host: 127.0.0.1
+  port: 5555
+  device: cuda:0
+  dtype: bf16
+
+client:
+  host: 127.0.0.1
+  timeout_s: 30
+  compress: false
+  instruction: Pick up the single blue dispatch tote and hold it.
+  action_hz: 30
+  execute_steps: 10
+  max_steps: 750
+
+simulation:
+  grasp_config: auto_grasp.yaml
+  rack_design: tilt42
+  seed: 42
+  headless: false
+  active_gpu: 1
+  output_dir: ../results/deployment

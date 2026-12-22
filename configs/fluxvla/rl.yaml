@@ -1,0 +1,72 @@
+# Synchronous PI0.5 PPO. Training uses the deployment episode budget.
+deployment: configs/deployment.yaml
+checkpoint: step-020000-epoch-00-loss=0.0045.safetensors
+isaac_python: /data/robot/envs/leisaac/bin/python
+output: results/rlinf
+checkpoint_output_root: /mnt/data4t/NiDec_VLA/checkpoints
+updates: 100
+save_every: 50
+# Select by normal/reward only. Save best/ for PPO and best.safetensors for deployment.
+save_best: true
+moving_average_updates: 10
+swanlab:
+  project: NiDec_VLA_RL
+  tags: [RL, PPO, pi0.5]
+  mode: online
+  public: false
+  on_online_error: offline
+seed: 7001
+# Isolate simulation on GPU 1. Actor and rollout alternate on GPU 0.
+simulation_gpus: [1, 1]
+rollout_gpu: 0
+actor_gpus: "0"
+# For two-rank FSDP2, set actor_gpus to "0-1", simulation_gpus to [0, 0]
+# and replicate_embeddings to true to skip all-gathers for frozen embeddings.
+replicate_embeddings: false
+smoke_chunks: 20
+noise_level: 0.5
+num_steps: 10
+# Set exploration: null to use the upstream single random step.
+exploration:
+  # Draw two distinct earlier steps per sample and always include the last.
+  # Scales apply in chronological order. Use "suffix" for consecutive final steps.
+  step_selection: random_with_final
+  step_scales: [1.0, 0.9, 0.34]
+  # Bound the base SDE standard deviation before step and grip scaling.
+  max_step_std: 0.10
+  temporal_correlation: 0.75
+  # Both jaws share one timing offset in policy frames (30 Hz).
+  jaw_shift_steps: 5
+  closing_threshold: 0.80
+  closing_scale: 0.15
+# Each slot starts docked. The expert may approach the rim but never closes.
+expert_reset:
+  # Equal parts of the update budget. Target 12.5%, 25%, 50%, 75%, 100% normal.
+  curriculum:
+    - [aligned, normal, aligned, aligned, aligned, approach, aligned, aligned]
+    - [aligned, approach, aligned, normal]
+    - [normal, approach]
+    - [approach, normal, normal, normal]
+    - [normal]
+  approach_fraction: [0.55, 0.90]
+micro_batch_size: 1
+learning_rate: 1.0e-6
+value_learning_rate: 1.0e-4
+actor_grad_clip: 1.0
+critic_grad_clip: 1.0
+gamma: 0.99
+gae_lambda: 0.95
+reward:
+  # Per simulated second under policy control until stable grip (25 s costs 0.5).
+  approach_cost_per_s: 0.02
+  align_m: 0.012
+  align_deg: 3.0
+  scales_m_deg: [[0.100, 15.0], [0.020, 4.0]]
+  contact_fraction: 0.8333333333333334
+  # Soft scale for rim motion relative to either tool, measured since grip.
+  stability_drift_m: 0.008
+  clamp_open_margin_m: 0.001
+  clamp_closed_margin_m: 0.0004
+  unsupported_lift_m: 0.010
+  weights: {align: 2, grip: 3, lift: 4, withdraw: 4, level: 2, stability: 2, hold: 10}
+  penalties: {empty_close: -1, unsupported_lift: -3, lost_contact: -8, rack_penetration: -8, chassis_drift: -8}

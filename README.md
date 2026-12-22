@@ -75,46 +75,35 @@ scripts/mcap2lerobot \
 
 ### 4. 模型训练
 
-训练采用 FluxVLA 的 PI0.5，支持全参、LoRA 和仅动作专家微调。数据、基础权重及训练参数见 [configs/fluxvla/transfer.yaml](configs/fluxvla/transfer.yaml)。[FluxVLA 安装说明](https://github.com/FluxVLA/FluxVLA/blob/main/README.md) · [分段训练接口](https://github.com/FluxVLA/FluxVLA/blob/main/docs/subtask_training.md)
+#### 监督微调
 
-<details>
-<summary>环境、基础权重和训练检查</summary>
-
-```bash
-git submodule update --init thirdparty/FluxVLA
-conda activate /data/robot/envs/fluxvla
-python -m pip install 'swanlab[dashboard]==0.10.7'
-swanlab login # 首次登录时执行
-
-# 已有 pi05_base 权重可跳过下载
-hf download limxdynamics/FluxVLAEngine --include 'pi05_base/*' \
-  --local-dir /mnt/data4t/limx-agent-lerobot/checkpoints/pi0.5
-
-scripts/train_fluxvla --mode full --check
-PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-  scripts/train_fluxvla --mode full --name transfer-smoke --smoke
-```
-
-`checkpoint_dir` 指向包含 `model.safetensors` 和 tokenizer 文件的目录。`--check` 检查数据与配置，`--smoke` 运行 10 步训练。[PI0.5 基础权重](https://huggingface.co/limxdynamics/FluxVLAEngine/tree/main/pi05_base)
-
-</details>
-
-全参训练使用双卡 FSDP、BF16，默认训练 30,000 步，每 5,000 步保存 checkpoint。
+在 [transfer.yaml](configs/fluxvla/transfer.yaml) 中设置数据集、基础权重、输出目录和训练参数。环境配置见 [FluxVLA 安装说明](https://github.com/FluxVLA/FluxVLA/blob/main/README.md)。
 
 ```bash
-conda activate /data/robot/envs/fluxvla
-CUDA_VISIBLE_DEVICES=0,1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-  python -u scripts/train_fluxvla --mode full --name tote-pi05-full-30k
+python scripts/train_fluxvla --check
+python scripts/train_fluxvla --mode full
 ```
 
-`--mode` 可选 `full`、`lora`、`expert`，`--dataset` 可指定其他 LeRobot v3 数据集。训练使用双臂与夹具的 16 维状态和动作，按回合 9:1 划分训练集和验证集，含暂停的数据按标注截断动作窗口。默认每 1,000 步从每个验证回合取 4 个固定窗口计算 `val_loss`，使用训练集归一化参数。
+`--mode` 支持全参微调（`full`）、LoRA（`lora`）和仅微调动作专家（`expert`）。可用 `--dataset` 指定 LeRobot v3 数据集，用 `--smoke` 做短训练测试。
 
-训练产物保存在 `results/fluxvla/<训练名称>/`，权重与优化器 checkpoint 保存在 `/mnt/data4t/NiDec_VLA/checkpoints/<训练名称>/`。
+训练集和验证集按回合划分，共用训练集的归一化统计量。验证频率和采样数量见 `evaluation`。训练产物和检查点分别保存在 `output_root` 和 `checkpoint_output_root` 指定的目录。
 
-SwanLab 默认在线记录 `loss`、`grad_norm`、`learning_rate` 和 `val_loss`，复用本机登录状态。网络异常时保存离线日志，可在恢复连接后同步。
+SwanLab 记录 `loss`、`grad_norm`、`learning_rate` 和 `val_loss`。首次使用时运行 `swanlab login`，离线日志可用 `swanlab sync "<日志目录>"` 同步。
 
-```bash
-swanlab sync "results/fluxvla/swanlab/<run目录>"
-```
+#### 强化学习
+
+[训练脚本](scripts/train_rlinf) 使用 RLinf 在 Isaac Sim 中采集抓取轨迹并更新策略。训练参数和奖励见 [rl.yaml](configs/fluxvla/rl.yaml)。SwanLab 记录每轮的平均累计奖励和抓取成功率。
 
 ### 5. 任务部署
+
+在 [deployment.yaml](configs/deployment.yaml) 中设置训练目录 `policy.run_dir` 和权重文件 `policy.checkpoint`。分别在 FluxVLA 和 Isaac Sim 环境中启动服务端和客户端。
+
+```bash
+# 终端 1，启动策略服务
+python -m deployment.server
+
+# 终端 2，执行仿真抓取
+python -m deployment.simulation
+```
+
+服务端读取训练时的模型配置和归一化统计量。客户端每次执行 `client.execute_steps` 步动作后重新获取观测，结果保存在 `simulation.output_dir` 指定的目录。

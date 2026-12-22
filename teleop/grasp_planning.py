@@ -140,3 +140,37 @@ def joint_path(waypoints, durations, hz, velocity, acceleration, local_timing=Fa
         t = times[-1] * i / ticks
         segment = min(len(durations) - 1, int(np.searchsorted(times, t, side="left") - 1))
         yield segment, spline(t)
+
+
+def approach_waypoints(plan, targets):
+    """Build the open-jaw waypoints for demonstration and expert resets."""
+    spread, height = plan["open_half_span_m"], plan["tool_height_m"]
+    depth = plan["grasp_depth_m"]
+    distance = plan.get("horizontal_pregrasp_distance_m")
+    if distance is None:
+        return [targets(spread, y, height) for y in (plan["pregrasp_depth_m"], -.15, depth)]
+    # Keep the tools tilted while moving horizontally under the upper shelf.
+    final = np.array(targets(spread, depth, height))
+    goals = []
+    for offset in (distance, distance / 2, 0.):
+        poses = final.copy()
+        poses[:, 1, 3] -= offset
+        goals.append(poses)
+    return goals
+
+
+def solve_arms(world, kinematics, goals, seed):
+    """Solve the paired world-frame goals in the current robot base frame."""
+    base = world.body.get_link_transforms()[0, world.base]
+    inverse = np.linalg.inv(pose_matrix(base[:3], base[3:]))
+    return np.concatenate([kin.solve(inverse @ goal, q) for kin, goal, q in
+                           zip(kinematics, goals, np.reshape(seed, (2, 7)), strict=True)])
+
+
+def tracked_tools(kinematics, joints):
+    """Convert a joint waypoint to tool targets for closed-loop tracking."""
+    tools = []
+    for kin, angles in zip(kinematics, np.reshape(joints, (2, 7)), strict=True):
+        pose = kin.forward(angles)
+        tools.append(np.r_[pose[:3, 3], Rotation.from_matrix(pose[:3, :3]).as_quat()])
+    return tools
