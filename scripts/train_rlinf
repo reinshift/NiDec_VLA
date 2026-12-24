@@ -1,278 +1,215 @@
 #!/usr/bin/env python3
-"""Run FluxVLA's PI0.5 PPO pipeline with the local Isaac Sim task."""
+"""Run outcome-only RECAP from the original π0.5 reference on normal Isaac Lab starts."""
 
 import argparse
-import csv
-from datetime import datetime
+from contextlib import closing
+import hashlib
 import json
-import math
 import os
 from pathlib import Path
-import subprocess
+from statistics import fmean
 import sys
-
-import yaml
-
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path[:0] = [str(ROOT), str(ROOT / "thirdparty/FluxVLA")]
+os.environ.update(USE_TF="0", TOKENIZERS_PARALLELISM="false", OPENBLAS_NUM_THREADS="1",
+                  OMP_NUM_THREADS="3", HF_HUB_OFFLINE="1")
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import torch
+import yaml
+from safetensors.torch import save_file
+
+from deployment.config import load_config
+from training.rl.best import base_digest, conditioned
+from training.rl.carry import placements, rollout
+from training.rl.native import NativePolicy, expert_parameters
+from training.rl.policy import BASE_SHA256
+from training.rl.dataset import write_dataset
+from training.rl.demos import demos
+from training.rl.replay import make_env, write_row
+from training.rl.runner import normalization
+from training.rl.sparse_recap import Outcome
+from training.rl.sparse_training import cache_prefixes, fit_policy, fit_value, pack_episodes
 
 
-def compose(settings, output, smoke=False, resume=None):
-    """Extend FluxVLA's Hydra defaults with the NiDec simulator.
-
-    Args:
-        settings: Settings from configs/fluxvla/rl.yaml.
-        output: Unique run directory for model configuration and logs.
-        smoke: Use a short rollout without saving checkpoints.
-        resume: RLinf global_step directory to load before collecting episodes.
-
-    Returns:
-        RLinf configuration for synchronous training.
-    """
-    from fluxvla.engines.runners.rlinf_train_runner import RLinfTrainRunner
-    from hydra import compose as hydra_compose, initialize_config_dir
-    from hydra.core.config_store import ConfigStore
-    from omegaconf import OmegaConf
-    from rlinf.utils.checkpoint import parse_global_step_from_checkpoint_path
-
-    from deployment.config import ACTION_DIM, load_config
-    from deployment.server import inference_recipe
-
-    root = RLinfTrainRunner.prepare_environment()
-    deploy = load_config(ROOT / settings["deployment"])
-    sim, client = deploy["simulation"], deploy["client"]
-    run = Path(deploy["policy"]["run_dir"])
-    checkpoint = run / "checkpoints" / settings["checkpoint"]
-    if not checkpoint.is_file():
-        raise FileNotFoundError(checkpoint)
-    model, _, _ = inference_recipe(run)
-    # Only pass model metadata. Loading the complete SFT config imports its dataset plugins.
-    model_path = output / "model.json"
-    model_path.write_text(json.dumps({"model": model}, indent=2))
-    n = len(settings["simulation_gpus"])
-    chunk = client["execute_steps"]
-    steps = chunk * settings["smoke_chunks"] if smoke else client["max_steps"]
-    if steps % chunk or steps < 2 * chunk or steps > client["max_steps"] or n < 1:
-        raise ValueError("Need whole action chunks within the deployment step budget and one environment")
-    updates = 1 if smoke else settings["updates"]
-    start = 0
-    if resume:
-        if not (resume / "actor").is_dir():
-            raise FileNotFoundError(resume / "actor")
-        start = parse_global_step_from_checkpoint_path(resume)
-    if updates <= start or settings["save_every"] < 1:
-        raise ValueError("Use a positive save interval and more total updates than the resume step")
-    params = dict(id="NiDec-Tote-v0", deployment=str(ROOT / settings["deployment"]),
-                  instruction=client["instruction"], isaac_python=settings["isaac_python"],
-                  output=str(output), gpus=settings["simulation_gpus"], seed=settings["seed"] + start * n,
-                  reward=settings["reward"], expert_reset=settings.get("expert_reset"), episode_offset=start * n)
-    env = dict(env_type="isaaclab", init_params=params, total_num_envs=n, group_size=1,
-               auto_reset=False, ignore_terminations=False, seed=settings["seed"],
-               max_steps_per_rollout_epoch=steps, max_episode_steps=client["max_steps"],
-               rollout_epoch=1, video_cfg=dict(save_video=False))
-    placement = dict(actor=settings["actor_gpus"], rollout=str(settings["rollout_gpu"]),
-                     env=str(settings["simulation_gpus"][0]))
-    overrides = dict(openpi_rl_numerics=False, vision_backbone=dict(openpi_rl_numerics=False))
-    if settings.get("exploration") is not None:
-        from training.rl.exploration import validate_exploration
-        validate_exploration(settings["exploration"], settings["num_steps"])
-        overrides.update(type="ToteFlowPolicy", exploration=settings["exploration"])
-    if params["expert_reset"] is not None:
-        from training.rl.expert import reset_schedule
-        options = params["expert_reset"]
-        # A one-update smoke test should exercise the first training starts.
-        # Compressing all phases into one update would select only the last one.
-        schedule = reset_schedule(options, settings["updates"], n)
-        params["expert_reset"] = dict(schedule=schedule[:updates * n],
-                                      approach_fraction=options["approach_fraction"])
-    simulator = dict(name="nidec", placement=placement, action_chunk=chunk, action_dim=ACTION_DIM,
-                     action_horizon=model["n_action_steps"], num_steps=settings["num_steps"],
-                     noise_level=settings["noise_level"], rollout_micro_batch_size=settings["micro_batch_size"],
-                     adapter=dict(type="ToteAdapter", run_dir=str(run)), tokenizer_path=None, norm_stats_path=None,
-                     model_overrides=overrides)
-    ConfigStore.instance().store(group="simulator", name="nidec", package="_global_",
-                                 node=dict(simulator=simulator, env=dict(train=env, eval=dict(
-                                     env, init_params=dict(params, expert_reset=None)))))
-    with initialize_config_dir(version_base="1.3", config_dir=str(root / "configs/rl")):
-        cfg = hydra_compose(config_name="default", overrides=["simulator=nidec"])
-    cfg.actor.model.model_path = str(checkpoint.resolve())
-    cfg.actor.model.fluxvla.config_path = str(model_path)
-    cfg.actor.model.load_to_device = False  # shard on CPU before allocating GPU weights
-    # Neither token embedding receives gradients. Replication avoids gathering
-    # the 1.96 GiB vocabulary table for every replayed microbatch.
-    if settings.get("replicate_embeddings", False):
-        OmegaConf.update(cfg.actor.fsdp_config, "ignored_module_classes", ["Embedding"], force_add=True)
-    else:
-        cfg.actor.model.fsdp_wrap_policy.module_classes_to_wrap.append("Embedding")
-    cfg.actor.micro_batch_size = settings["micro_batch_size"]
-    cfg.actor.global_batch_size = n * (steps // chunk)
-    cfg.actor.fsdp_config.enable_gradient_accumulation = False
-    OmegaConf.update(cfg.actor.fsdp_config, "save_full_model_weights", False, force_add=True)
-    cfg.actor.optim.lr = settings["learning_rate"]
-    cfg.actor.optim.value_lr = settings["value_learning_rate"]
-    cfg.actor.optim.clip_grad = settings.get("actor_grad_clip", 1.)
-    OmegaConf.update(cfg.actor.optim, "critic_clip_grad", settings.get("critic_grad_clip", 1.), force_add=True)
-    for limit in (cfg.actor.optim.clip_grad, cfg.actor.optim.critic_clip_grad):
-        if not math.isfinite(limit) or limit <= 0:
-            raise ValueError("Gradient clipping thresholds must be finite and positive")
-    cfg.actor.seed = settings["seed"]
-    cfg.algorithm.update_epoch = 1
-    cfg.algorithm.gamma = settings["gamma"]
-    cfg.algorithm.gae_lambda = settings["gae_lambda"]
-    cfg.runner.max_steps = cfg.runner.max_epochs = updates
-    cfg.actor.optim.total_training_steps = updates
-    cfg.runner.resume_dir = str(resume) if resume else None
-    cfg.runner.save_interval = -1 if smoke else settings["save_every"]
-    OmegaConf.update(cfg.runner, "save_best", not smoke and settings.get("save_best", True), force_add=True)
-    cfg.runner.logger.log_path = str(output)
-    cfg.runner.logger.experiment_name = output.name
-    cfg.runner.logger.project_name = settings["swanlab"]["project"]
-    mode = "disabled" if smoke else settings["swanlab"]["mode"]
-    cfg.runner.logger.logger_backends = ["tensorboard"] if mode == "disabled" else ["tensorboard", "swanlab"]
-    OmegaConf.update(cfg.runner.logger, "swanlab_mode", mode, force_add=True)
-    OmegaConf.update(cfg.runner.logger, "moving_average_updates", settings["moving_average_updates"], force_add=True)
-    if settings["moving_average_updates"] < 1:
-        raise ValueError("moving_average_updates must be positive")
-    cfg.weight_syncer.bucket.bucket_size = 64 * 1024**2
-    OmegaConf.save(cfg, output / "config.yaml", resolve=True)
-    print(f"RLinf PPO: {checkpoint}, {sim['rack_design']}, {n} x {steps} steps per update, "
-          f"updates {start} -> {updates}, output {output}", flush=True)
-    return cfg
-
-
-def launch(cfg, swanlab=None):
-    """Use RLinf's native runner and workers with the additional task registry."""
-    from fluxvla.engines.runners.rlinf import FluxEnvWorker
-    from rlinf.config import validate_cfg
-    from rlinf.runners.embodied_runner import EmbodiedRunner
-    from rlinf.scheduler import Cluster
-    from rlinf.utils.placement import HybridComponentPlacement
-
-    from training.rl import register
-    from training.rl.best import BestPolicy
-    from training.rl.checkpoint import ToteActor
-    from training.rl.metrics import GraspMetrics, configure_swanlab
-    from training.rl.rollout import ToteRollout
-    from training.rl.runner import score_before_training
-
-    # The stock FluxVLA CLI only accepts LIBERO and RoboTwin. Register our task
-    # in both the driver and Ray workers, preserving the native PPO implementation.
-    os.environ["RLINF_EXT_MODULE"] = "training.rl"
-    register()
-    cfg = validate_cfg(cfg)
-    cluster = Cluster(cluster_cfg=cfg.cluster, distributed_log_dir=cfg.runner.per_worker_log_path)
-    placement = HybridComponentPlacement(cfg, cluster)
-    groups = {}
-    for name, worker in (("actor", ToteActor), ("rollout", ToteRollout), ("env", FluxEnvWorker)):
-        groups[name] = worker.create_group(cfg).launch(
-            cluster, name=cfg[name].group_name, placement_strategy=placement.get_strategy(name))
-    if "swanlab" in cfg.runner.logger.logger_backends:
-        configure_swanlab(swanlab)
-    runner = EmbodiedRunner(cfg=cfg, **groups)
-    if swanlab is not None:
-        directory = Path(cfg.runner.logger.log_path) / cfg.runner.logger.experiment_name / "checkpoints"
-        best = None
-        if cfg.runner.save_best:
-            best = BestPolicy(runner.actor, runner.rollout, directory.resolve(), cfg.runner.resume_dir)
-            score_before_training(runner)
-        runner.metric_logger = GraspMetrics(runner.metric_logger, cfg.env.train.total_num_envs,
-                                            cfg.runner.logger.moving_average_updates, best)
+def collect(env, actor, output, seeds, cells, task, *, records=None):
+    output.mkdir()
+    prompt = actor.instruction
+    actor.instruction = conditioned(prompt, True)
+    rows = []
     try:
-        runner.init_workers()
-        runner.run()
-        if runner.global_step != cfg.runner.max_steps:
-            raise RuntimeError(f"Training stopped at update {runner.global_step}")
-    except BaseException:
-        runner.metric_logger.finish()
-        raise
+        for first in seeds[::cells]:
+            group = rollout(env, actor, placements(first, cells), output, execute=task.horizon, records=records)
+            for row in group:
+                if (row["success"] != (row["reason"] == "success") or
+                        row["success"] != (row["policy_hold"]["longest_s"] >= 5.)):
+                    raise RuntimeError("Incomplete physical outcome")
+                rows.append(row)
+        actor.assert_frozen()
+    finally:
+        actor.instruction = prompt
+    if [r["seed"] for r in rows] != list(seeds):
+        raise RuntimeError("Mismatched rollout group")
+    return rows
 
 
-def report(output, smoke):
-    """Check the logged gradient and summarize board-wide samples in MiB."""
-    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+def archive(path, actor, opt, value, base, step, score):
+    """Only update the best and final slots in a fresh study directory."""
+    path.mkdir(exist_ok=True)
+    md = dict(kind="nidec_pi05_expert", sha256=BASE_SHA256, base_checkpoint=str(base.resolve()),
+              advantage="positive", sampler="flow", round=str(value["round"]), policy_step=str(step))
+    save_file({k: p.detach().cpu().contiguous() for k, p in expert_parameters(actor.model).items()},
+              path/"policy.tmp", metadata=md)
+    torch.save(value, path/"value.tmp")
+    torch.save(dict(step=step, optimizer=opt.state_dict()), path/"optimizer.tmp")
+    for key, ext in (("policy", "safetensors"), ("value", "pt"), ("optimizer", "pt")):
+        (path/f"{key}.tmp").replace(path/f"{key}.{ext}")
+    # This slot can be overwritten. Hash the new file without using the base checkpoint cache.
+    digest = hashlib.sha256()
+    with (path/"policy.safetensors").open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024**2), b""):
+            digest.update(chunk)
+    (path/"ready.json").write_text(json.dumps(dict(round=value["round"], mean_return=score, sha256=digest.hexdigest())))
 
-    events = EventAccumulator(str(output / "tensorboard")).Reload()
-    metrics = {tag: events.Scalars(tag)[-1].value for tag in events.Tags()["scalars"]}
-    for name in ("train/actor/grad_norm", "train/actor/total_loss", "train/actor/ratio"):
-        if name not in metrics or not math.isfinite(metrics[name]):
-            raise RuntimeError(f"Missing or invalid PPO metric: {name}")
-    if smoke and metrics["train/actor/grad_norm"] <= 0:
-        raise RuntimeError("No measurable gradient during the PPO update")
-    boards = {}
-    with (output / "memory.csv").open() as stream:
-        for row in csv.reader(stream):
-            if len(row) != 4:
-                continue
-            index, used, total = map(int, row[1:])
-            board = boards.setdefault(index, dict(initial=used, peak=used, capacity=total))
-            board["peak"] = max(used, board["peak"])
-            board["minimum_free"] = total - board["peak"]
-    summary = dict(memory_mib=boards, metrics=metrics)
-    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print("PPO_SMOKE_COMPLETE" if smoke else "PPO_TRAIN_COMPLETE", boards, flush=True)
+
+def run(args, cfg, deploy, base, task, samples):
+    study = args.study.resolve()
+    study.mkdir(parents=True)
+    (study/"arguments.json").write_text(json.dumps(vars(args), default=str, indent=2))
+    torch.cuda.set_device(cfg["device"])
+    torch.manual_seed(cfg["seed"])
+    actor = NativePolicy(cfg, deploy, base)
+    model = actor.model
+    if model.n_action_steps != task.horizon or model.num_steps != 10 or model.max_action_dim != 32:
+        raise ValueError("Expected the native 50-action, ten-step flow sampler")
+    frozen = (model.llm_backbone, model.vision_backbone, model.projector, model.llm_expert.embed_tokens)
+    original = {k: p.detach().cpu().clone() for k, p in expert_parameters(model).items()}
+    norm = normalization(deploy)
+    cfg["reward"]["policy_hold"] = True
+    cells = cfg["isaaclab"]["num_envs"]
+    dev = range(args.dev_seed, args.dev_seed + args.dev)
+    blocks, pre, best = [], None, -float("inf")
+    with TemporaryDirectory(dir=study) as temp, closing(make_env(cfg, deploy, study)) as env:
+        for i in range(args.rounds+1):
+            folder = study/f"r{i}"
+            folder.mkdir()
+            if i:
+                first = args.seed + (i-1)*args.seed_stride
+                dst = folder/"collection"
+                records = []
+                collect(env, actor, dst, range(first, first+args.episodes), cells, task, records=records)
+                write_dataset(dst, records, actor.instruction)
+                trajectories = ((r["seed"], r["success"], r["steps"], ep) for r, ep in records)
+                samples = pack_episodes(trajectories, norm, task, demo=False)
+                del records, trajectories
+            block, images = samples
+            storage = None if i else Path(temp)/"demos.bf16"
+            blocks.append(cache_prefixes(actor, block, images, storage=storage))
+            del images, samples
+            for module in frozen:
+                module.cpu()
+            torch.cuda.empty_cache()
+            value, labels = fit_value(blocks, task, initial=pre)
+            if not i:
+                pre = value
+            keys = [(r["seed"], tick) for b in blocks for r in b["rows"] for tick in range(0, r["steps"], task.horizon)]
+            pq.write_table(pa.table(dict(seed=[k[0] for k in keys], tick=[k[1] for k in keys],
+                                         **{k: v.numpy() for k, v in labels.items() if torch.is_tensor(v)})),
+                           folder/"labels.parquet")
+            steps = args.updates if i else args.sft_updates
+            opt = fit_policy(model, original, blocks, labels["positive"], updates=steps, batch=args.batch,
+                             lr=args.lr, seed=args.optimizer_seed+i, log=lambda r: write_row(folder/"steps.jsonl", r))
+            for module in frozen:
+                module.to(actor.device)
+            actor.versions = [p._version for p in model.parameters()]
+            rows = collect(env, actor, folder/"development", dev, cells, task)
+            score = fmean(task.episode_return(r["steps"], r["success"]) for r in rows)
+            metrics = dict(round=i, mean_return=score, success=fmean(r["success"] for r in rows),
+                           windows=len(labels["positive"]), threshold=labels["threshold"])
+            write_row(study/"summary.jsonl", metrics)
+            print("RECAP", metrics, flush=True)
+            if i and score > best:
+                best = score
+                archive(study/"best", actor, opt, value, base, steps, score)
+                if i == args.rounds:
+                    (study/"final").symlink_to("best", target_is_directory=True)
+            elif i == args.rounds:
+                archive(study/"final", actor, opt, value, base, steps, score)
+            del opt
+            torch.cuda.empty_cache()
 
 
 def main():
-    """Check the configuration, run a smoke test or train on complete episodes."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=ROOT / "configs/fluxvla/rl.yaml")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--check", action="store_true")
-    mode.add_argument("--smoke", action="store_true")
-    mode.add_argument("--train", action="store_true")
-    parser.add_argument("--updates", type=int, help="Total PPO updates including any resumed steps")
-    parser.add_argument("--save-every", type=int, help="Save every N updates and at the end")
-    parser.add_argument("--swanlab-mode", choices=["online", "offline", "disabled"])
-    parser.add_argument("--resume", type=Path, help="Resume from a run's best or global_step_N checkpoint")
-    args = parser.parse_args()
-    if args.smoke and (args.resume or args.updates is not None or args.save_every is not None):
-        parser.error("--smoke runs a single short update without checkpoints")
-    settings = yaml.safe_load(args.config.read_text())
-    if args.updates is not None:
-        settings["updates"] = args.updates
-    if args.save_every is not None:
-        settings["save_every"] = args.save_every
-    if args.swanlab_mode:
-        settings["swanlab"]["mode"] = args.swanlab_mode
-    resume = None
-    if args.resume:
-        from training.rl.best import resolve_resume
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--config", type=Path, default=ROOT/"configs/fluxvla/rl.yaml")
+    p.add_argument("--study", type=Path, help="New directory for results")
+    p.add_argument("--prepare-demos", action="store_true", help="Replay and verify the training demonstrations")
+    p.add_argument("--demo-dir", type=Path, help="Override the demonstration directory")
+    p.add_argument("--limit", type=int, help="Limit recordings for --prepare-demos")
+    p.add_argument("--check", action="store_true", help="Validate the base, seeds and demonstration alignment on CPU")
+    p.add_argument("--rounds", type=int, default=4)
+    p.add_argument("--episodes", type=int, default=16)
+    p.add_argument("--dev", type=int, default=12)
+    p.add_argument("--seed", type=int)
+    p.add_argument("--seed-stride", type=int, help="Distance between the first training seeds of adjacent rounds")
+    p.add_argument("--dev-seed", type=int)
+    p.add_argument("--optimizer-seed", type=int, default=748050)
+    p.add_argument("--updates", type=int, default=320)
+    p.add_argument("--sft-updates", type=int, default=160)
+    p.add_argument("--lr", type=float, default=1.e-6)
+    p.add_argument("--batch", type=int, default=12)
+    args = p.parse_args()
+    cfg = yaml.safe_load(args.config.read_text())
+    if args.demo_dir:
+        cfg["demonstrations"]["directory"] = str(args.demo_dir.resolve())
+    deploy = load_config(cfg["deployment"])
+    base = Path(deploy["policy"]["run_dir"])/"checkpoints"/cfg["checkpoint"]
+    cells = cfg["isaaclab"]["num_envs"]
+    if (cells < 1 or cfg["isaaclab"]["branches_per_start"] != 1 or args.episodes % cells or args.dev % cells
+            or min(args.rounds, args.episodes, args.dev, args.updates, args.sft_updates, args.batch, args.lr) <= 0):
+        p.error("Use positive counts and complete independent environment groups")
+    if base_digest(base) != BASE_SHA256:
+        p.error("Expected the original π0.5 checkpoint")
+    if args.prepare_demos:
+        from training.rl.demos import prepare
 
-        try:
-            resume = resolve_resume(args.resume)
-        except ValueError as error:
-            parser.error(str(error))
-    os.chdir(ROOT)
-    os.environ["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "thirdparty/FluxVLA")])
-    os.environ.update(USE_TF="0", TOKENIZERS_PARALLELISM="false", OMP_NUM_THREADS="2",
-                      OPENBLAS_NUM_THREADS="1", RAY_USAGE_STATS_ENABLED="0", FLUX_RL_EXTERNAL_DISTRIBUTED="1")
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    name = "smoke" if args.smoke else "check" if args.check else "RL-pi05-tote"
-    output = ROOT / settings["output"] / (name + datetime.now().strftime("-%Y%m%d-%H%M%S"))
-    output.mkdir(parents=True)
-    cfg = compose(settings, output, args.smoke, resume)
-    if args.check:
+        dest = Path(cfg["demonstrations"]["directory"])
+        if args.check or dest.exists():
+            p.error("Prepare demonstrations separately in an unused --demo-dir")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=dest.parent) as tmp, closing(make_env(cfg, deploy, tmp)) as env:
+            prepare(env, cfg, deploy, dest, args.limit)
         return
-    if args.train:
-        checkpoints = Path(settings["checkpoint_output_root"]).resolve() / output.name
-        checkpoints.mkdir(parents=True)
-        # RLinf writes under <log_path>/<experiment_name>/checkpoints.
-        experiment = output / output.name
-        experiment.mkdir()
-        (experiment / "checkpoints").symlink_to(checkpoints, target_is_directory=True)
-        print(f"RLinf checkpoints: {checkpoints}", flush=True)
-    import torch.multiprocessing as mp
-    mp.set_start_method("spawn", force=True)
-    with (output / "memory.csv").open("w") as log:
-        monitor = subprocess.Popen(["nvidia-smi", "--query-gpu=timestamp,index,memory.used,memory.total",
-                                    "--format=csv,noheader,nounits", "-lms", "200" if args.smoke else "1000"], stdout=log)
-        try:
-            launch(cfg, settings["swanlab"] if args.train else None)
-        finally:
-            monitor.terminate()
-            monitor.wait()
-    report(output, args.smoke)
+    if args.limit is not None:
+        p.error("--limit applies only to --prepare-demos")
+    if not args.check and (args.study is None or args.study.exists()):
+        p.error("Specify a new --study directory")
+    limit = deploy["client"]["max_steps"]
+    task = Outcome(limit, limit)
+    samples = pack_episodes(demos(cfg, deploy), normalization(deploy), task, demo=True)
+    src = {r["seed"] for r in samples[0]["rows"]}
+    if args.check and args.seed is None and args.dev_seed is None:
+        print("Verified original checkpoint and", len(src), "demonstrations")
+        return
+    if args.seed is None or args.dev_seed is None:
+        p.error("Provide both --seed and --dev-seed")
+    if args.seed_stride is None:
+        args.seed_stride = args.episodes
+    if args.seed_stride < args.episodes or min(args.seed, args.dev_seed, args.optimizer_seed) < 0:
+        p.error("Use disjoint collections and non-negative seeds")
+    train = {args.seed + i*args.seed_stride + j for i in range(args.rounds) for j in range(args.episodes)}
+    dev = range(args.dev_seed, args.dev_seed+args.dev)
+    if src.intersection(train) or src.intersection(dev) or train.intersection(dev):
+        p.error("Demonstrations, collection and development must be disjoint")
+    if args.batch > len(samples[1]):
+        p.error("Batch larger than the initial data")
+    if args.check:
+        print("Verified", len(src), "demonstrations,", len(samples[1]), "windows and disjoint starts")
+        return
+    run(args, cfg, deploy, base, task, samples)
 
 
 if __name__ == "__main__":

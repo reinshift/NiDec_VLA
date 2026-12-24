@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Run the unassisted full task with native π0.5 weights, no auxiliary policy."""
+import argparse
+import json
+import os
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "thirdparty/FluxVLA")]
+os.environ.update(USE_TF="0", HF_HUB_OFFLINE="1", TOKENIZERS_PARALLELISM="false",
+                  OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--policy", type=Path, help="Native delta, omit for original 20k")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--episodes", type=int, required=True)
+    parser.add_argument("--gpu", type=int, default=1)
+    parser.add_argument("--execute", type=int, choices=(10, 20, 30, 40, 50), default=10,
+                        help="Number of unmodified model outputs to execute before observing again")
+    parser.add_argument("--stress", action="store_true")
+    parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--collect", action="store_true", help="Save autonomous training trajectories")
+    args = parser.parse_args()
+    output = args.output.resolve()
+    policy = args.policy.resolve() if args.policy else None
+    os.chdir(ROOT)
+    import torch
+
+    from deployment.config import load_config
+    from training.rl.best import base_digest
+    from training.rl.carry import placements, rollout
+    from training.rl.dataset import write_dataset
+    from training.rl.metrics import summarize
+    from training.rl.native import NativePolicy
+    from training.rl.policy import BASE_SHA256
+    from training.rl.replay import make_env
+
+    cfg = yaml.safe_load(Path("configs/fluxvla/rl.yaml").read_text())
+    deploy = load_config(cfg["deployment"])
+    cfg["device"] = f"cuda:{args.gpu}"
+    cfg["isaaclab"]["gpu"] = args.gpu
+    cfg["reward"]["policy_hold"] = True
+    n = cfg["isaaclab"]["num_envs"]
+    if args.episodes <= 0 or args.episodes % n or cfg["isaaclab"]["branches_per_start"] != 1:
+        parser.error("Use complete groups of independent starts")
+    if args.stress and args.collect:
+        parser.error("Held-out ranges cannot be collected for training")
+    if [deploy["client"][k] for k in ("max_steps", "execute_steps", "action_hz")] != [750, 10, 30]:
+        parser.error("Mismatch with the original 20k control contract")
+    base = Path(deploy["policy"]["run_dir"]) / "checkpoints" / cfg["checkpoint"]
+    if base_digest(base) != BASE_SHA256:
+        raise ValueError("Original 20k checkpoint mismatch")
+    torch.cuda.set_device(cfg["device"])
+    torch.manual_seed(cfg["seed"])
+    output.mkdir(parents=True)
+    with closing(make_env(cfg, deploy, output)) as env:
+        actor = NativePolicy(cfg, deploy, base)
+        if policy:
+            actor.select(policy)
+        spec = dict(args=vars(args), base=BASE_SHA256, policy=policy, config=cfg,
+                    digest=base_digest(policy) if policy else BASE_SHA256,
+                    sampler=getattr(actor, "sampler", "flow"), steps=actor.model.num_steps,
+                    instruction=actor.instruction)
+        (output/"settings.json").write_text(json.dumps(spec, indent=2, default=str))
+        rows = []
+        records = [] if args.collect else None
+        for i in range(0, args.episodes, n):
+            starts = placements(args.seed + i, n, args.stress)
+            rows.extend(rollout(env, actor, starts, output, records=records, preview=args.preview and i == 0,
+                                execute=args.execute))
+        actor.assert_frozen()
+        if records:
+            write_dataset(output, records, deploy["client"]["instruction"])
+        metrics = summarize(rows)
+        (output/"summary.json").write_text(json.dumps(metrics, indent=2, allow_nan=False))
+        print(json.dumps(metrics), flush=True)
+
+
+if __name__ == "__main__":
+    main()

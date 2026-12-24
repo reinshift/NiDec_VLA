@@ -92,7 +92,15 @@ SwanLab 记录 `loss`、`grad_norm`、`learning_rate` 和 `val_loss`。首次使
 
 #### 强化学习
 
-[训练脚本](scripts/train_rlinf) 使用 RLinf 在 Isaac Sim 中采集抓取轨迹并更新策略。训练参数和奖励见 [rl.yaml](configs/fluxvla/rl.yaml)。SwanLab 记录每轮的平均累计奖励和抓取成功率。
+在 [rl.yaml](configs/fluxvla/rl.yaml) 中配置基座权重、示范数据和仿真环境。首次使用时运行 `python scripts/train_rlinf --prepare-demos` 准备示范池。
+
+```bash
+python scripts/train_rlinf --check
+python scripts/train_rlinf --study "results/rlinf/<实验目录>" \
+  --seed <采集起始种子> --dev-seed <验证起始种子> --rounds <轮数>
+```
+
+[训练脚本](scripts/train_rlinf)使用互不重叠的采集和验证起点，按任务成败与耗时计算回报。每轮累积自主轨迹，从固定基座重新训练，保留验证回报最高和末轮权重。
 
 ### 5. 任务部署
 

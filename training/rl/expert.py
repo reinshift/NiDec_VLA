@@ -6,34 +6,8 @@ from scipy.spatial.transform import Rotation
 from teleop.grasp_planning import ArmKinematics, approach_waypoints, joint_path, pose_matrix, solve_arms, tracked_tools
 
 
-def reset_schedule(options, updates, num_envs):
-    """Plan training starts using absolute update numbers, including on resume.
-
-    Args:
-        options: Expert reset curriculum or a fixed repeating schedule.
-        updates: Total number of PPO updates, including completed updates.
-        num_envs: Number of parallel episodes per update.
-
-    Returns:
-        Reset stages in update order, then environment order.
-    """
-    phases = options.get("curriculum", [options.get("schedule")])
-    if not phases or any(not phase or not set(phase) <= {"normal", "approach", "aligned"}
-                         for phase in phases):
-        raise ValueError("Expert reset needs nonempty lists of normal, approach or aligned starts")
-    low, high = options["approach_fraction"]
-    if not 0 < low <= high < 1:
-        raise ValueError("approach_fraction must be inside (0, 1)")
-    schedule = []
-    for index, phase in enumerate(phases):
-        start = index * updates // len(phases)
-        end = (index + 1) * updates // len(phases)
-        schedule.extend(phase[i % len(phase)] for i in range((end - start) * num_envs))
-    return schedule
-
-
 def approach_rim(tracker, fraction, open_margin):
-    """Follow the collector's trajectory up to a fraction of final alignment.
+    """Yield one physics tick at a time along the open-jaw alignment trajectory.
 
     Args:
         tracker: Evaluation created immediately after the chassis parked.
@@ -62,7 +36,7 @@ def approach_rim(tracker, fraction, open_margin):
 
     def advance():
         for _ in range(stride):
-            w.step()
+            yield
         if not tracker.check_chassis():
             raise ValueError("Chassis moved during expert reset")
         pairs = tracker.contacts.rack.get("expert", {})
@@ -73,12 +47,12 @@ def approach_rim(tracker, fraction, open_margin):
     duration = p["approach_s"]
     for _, q in path(approach_waypoints(p, targets), [duration, duration/2, duration/2]):
         w.command_joints(q)
-        advance()
+        yield from advance()
     goals = targets(p["grasp_half_span_m"], p["grasp_depth_m"], p["tool_height_m"])
     alignment = list(path([goals], [p["align_s"]]))
     for _, q in alignment[:max(1, round(len(alignment) * fraction))]:
         w.command(tracked_tools(arms, q), (0., 0., 0.))
-        advance()
+        yield from advance()
     tracker.contacts.phase = "policy"
     travel = w.body.get_dof_positions()[0, w.clamps] - w.limits[w.clamps, 0]
     if not w.chassis_parked or not np.all(np.abs(travel) <= open_margin):

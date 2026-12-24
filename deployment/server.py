@@ -60,7 +60,7 @@ def inference_recipe(run_dir):
 
 
 def build_model(model_cfg, checkpoint):
-    """Load a FluxVLA checkpoint or its best PPO action expert on the SFT base.
+    """Load a FluxVLA checkpoint or its best RL action expert on the SFT base.
 
     Args:
         model_cfg: The model configuration saved by the training run.
@@ -80,7 +80,7 @@ def build_model(model_cfg, checkpoint):
     record = policy_metadata(checkpoint) if checkpoint.suffix == ".safetensors" else None
     base = Path(record["base_checkpoint"]) if record else checkpoint
     if record and base_digest(base) != record["sha256"]:
-        raise ValueError(f"Best PPO policy requires its original SFT checkpoint: {base}")
+        raise ValueError(f"Best RL policy requires its original SFT checkpoint: {base}")
     model = build_vla_from_cfg(model_cfg)
     if record:
         model.float()
@@ -88,7 +88,8 @@ def build_model(model_cfg, checkpoint):
     if record:
         mismatch = model.load_state_dict(load_file(checkpoint), strict=False)
         if mismatch.unexpected_keys:
-            raise ValueError(f"Unknown PPO parameters: {mismatch.unexpected_keys}")
+            raise ValueError(f"Unknown RL parameters: {mismatch.unexpected_keys}")
+        model.recap_positive = record.get("advantage") == "positive"
     return model
 
 
@@ -127,6 +128,12 @@ def main():
     # The upstream server uses autocast while retaining FP32 model parameters.
     # PI0.5's FP32 SigLIP stem explicitly disables autocast for patch embeddings.
     dataset = build_dataset_from_cfg(dataset_cfg)
+    if getattr(model, "recap_positive", False):
+        from training.rl.best import conditioned
+        original = dataset
+
+        def dataset(obs):
+            return original(dict(obs, task_description=conditioned(obs["task_description"], True)))
     denormalize = build_transform_from_cfg(denorm_cfg)
     server = create_server(vla=model, dataset=dataset, denormalize_action=denormalize,
                            task_suite_name="private", host=settings["host"], port=settings["port"],

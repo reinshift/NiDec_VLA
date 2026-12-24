@@ -189,9 +189,9 @@ class Workcell:
         # Release native Python objects before Kit unloads their plugins.
         gc.collect()
 
-    def _bind_robot(self):
+    def _bind_robot(self, root=None):
         from omni.physics.tensors import create_simulation_view
-        from pxr import UsdPhysics
+        from pxr import Usd, UsdPhysics
 
         robot = self.config["robot"]
         arm_specs = [robot["arms"][side] for side in ("left", "right")]
@@ -230,7 +230,7 @@ class Workcell:
             self.initial_positions[0, index] = angle
 
         self.props = {}
-        for prim in self.stage.Traverse():
+        for prim in (self.stage.Traverse() if root is None else Usd.PrimRange(root)):
             if str(prim.GetPath()).startswith(self.robot_path + "/"):
                 continue
             if not prim.HasAPI(UsdPhysics.RigidBodyAPI):
@@ -261,24 +261,23 @@ class Workcell:
         self.effort = self.body.get_dof_actuation_forces().copy()
         self.velocity_targets = self.body.get_dof_velocity_targets().copy()
 
-    def _bind_cameras(self):
-        import omni.replicator.core as rep
+    @staticmethod
+    def camera_paths(stage, robot_path, cameras):
+        """Author the head camera and resolve both fixture cameras in one cell."""
         from pxr import Gf, UsdGeom
 
-        self.replicator = rep
-        rep.orchestrator.set_capture_on_play(False)
-        self.cameras = {}
-        robot = self.stage.GetPrimAtPath(self.robot_path)
-        for key, spec in self.config["cameras"].items():
+        paths = {}
+        robot = stage.GetPrimAtPath(robot_path)
+        for key, spec in cameras.items():
             width, height = spec["resolution"]
             if "relation" in spec:
                 path = _target(robot, spec["relation"])
             else:
                 parent = robot.GetPath().AppendChild(spec["parent_link"])
-                if not self.stage.GetPrimAtPath(parent):
+                if not stage.GetPrimAtPath(parent):
                     raise ValueError(f"Missing head camera parent {parent}")
                 path = parent.AppendChild(spec["name"])
-                camera = UsdGeom.Camera.Define(self.stage, path)
+                camera = UsdGeom.Camera.Define(stage, path)
                 camera.AddTranslateOp().Set(Gf.Vec3d(*spec["translation_m"]))
                 camera.AddOrientOp(precision=UsdGeom.XformOp.PrecisionDouble).Set(
                     Gf.Quatd(*spec["quaternion_wxyz"]) * Gf.Rotation(
@@ -289,8 +288,19 @@ class Workcell:
                 camera.CreateHorizontalApertureAttr(spec["horizontal_aperture"])
                 camera.CreateVerticalApertureAttr(spec["horizontal_aperture"] * height / width)
                 camera.CreateFocalLengthAttr(spec["focal_length"])
-            if not UsdGeom.Camera.Get(self.stage, path):
+            if not UsdGeom.Camera.Get(stage, path):
                 raise ValueError(f"Missing camera USD prim {path}")
+            paths[key] = str(path)
+        return paths
+
+    def _bind_cameras(self):
+        import omni.replicator.core as rep
+
+        self.replicator = rep
+        rep.orchestrator.set_capture_on_play(False)
+        self.cameras = {}
+        for key, path in self.camera_paths(self.stage, self.robot_path, self.config["cameras"]).items():
+            width, height = self.config["cameras"][key]["resolution"]
             product = rep.create.render_product(str(path), (width, height))
             self.resources.callback(product.destroy)
             annotator = rep.AnnotatorRegistry.get_annotator("rgb")

@@ -1,47 +1,28 @@
-"""Score completed episodes before the synchronous RLinf optimizer update."""
+"""Action normalization shared by demonstration and policy windows."""
 
-from rlinf.utils.metric_utils import compute_evaluate_metrics
+import json
+from pathlib import Path
 
+import torch
+from torch.nn import functional as F
 
-class _EpisodeResults:
-    """Expose the current interaction handle without changing the worker RPC."""
-
-    def __init__(self, env):
-        self.env = env
-        self.handle = None
-
-    def __getattr__(self, name):
-        return getattr(self.env, name)
-
-    def interact(self, **kwargs):
-        """Keep the handle until the actor receives the complete trajectory batch."""
-        self.handle = self.env.interact(**kwargs)
-        return self.handle
+from deployment.server import inference_recipe
 
 
-class _ScoredActor:
-    """Intercept training on the driver, leaving RLinf's PPO loop intact."""
-
-    def __init__(self, runner):
-        self.runner = runner
-        self.actor = runner.actor
-
-    def __getattr__(self, name):
-        return getattr(self.actor, name)
-
-    def run_training(self):
-        """Publish any new best before submitting the first optimizer step."""
-        # RLinf handles cache their results. Its regular logger reuses this handle.
-        results = self.runner.env.handle.wait()
-        metrics = compute_evaluate_metrics([r for r in results if r is not None])
-        self.runner.metric_logger.before_update(
-            {f"env/{key}": value for key, value in metrics.items()}, self.runner.global_step)
-        return self.actor.run_training()
+def normalization(deploy):
+    _, _, recipe = inference_recipe(deploy["policy"]["run_dir"])
+    stats = json.loads(Path(recipe["norm_stats"]).read_text())[recipe["statistic_name"]]["action"]
+    low, high = torch.tensor(stats["q01"]), torch.tensor(stats["q99"])
+    if recipe["norm_type"] != "quantile" or not torch.all(high > low):
+        raise ValueError("Expected valid 20k action quantiles")
+    return torch.tensor(recipe["delta_action_mask"]), low, high
 
 
-def score_before_training(runner):
-    """Enable pre-update selection for one synchronized policy per rollout."""
-    if runner.weight_sync_interval != 1 or runner.cfg.runner.get("use_training_pipeline", False):
-        raise ValueError("Resumable best requires synchronous PPO with weight_sync_interval=1")
-    runner.env = _EpisodeResults(runner.env)
-    runner.actor = _ScoredActor(runner)
+def encode_actions(states, targets, valid, norm, steps, dim):
+    """Match RelativeActions and NormalizeStatesAndActions on accepted control ticks."""
+    relative, low, high = norm
+    delta = targets - states[:, None, :] * relative
+    clean = 2 * (delta-low) / (high-low+1e-6) - 1
+    pad = steps - targets.shape[1]
+    actions = F.pad(clean.masked_fill(~valid[:, :, None], 0.), (0, dim-targets.shape[-1], 0, pad))
+    return actions, F.pad(valid, (0, pad))

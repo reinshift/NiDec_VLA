@@ -100,6 +100,12 @@ def dock_grasp(world, settings, start, advance):
         start: Geometry returned by sample_grasp_start.
         advance: Callable that advances one control tick with normalized chassis commands.
     """
+    for mobile in docking_commands(world, settings, start):
+        advance(mobile)
+
+
+def docking_commands(world, settings, start):
+    """Yield one control command per tick so parallel workcells can dock together."""
     plan = settings["planning"]
     hz = world.config["simulation"]["control_hz"]
     max_speed = world.config["control"]["max_base_speed_m_s"]
@@ -109,14 +115,14 @@ def dock_grasp(world, settings, start, advance):
         if abs(error) < .008:
             break
         speed = np.clip(2.0 * error, -plan["base_speed_m_s"], plan["base_speed_m_s"])
-        advance((float(speed / max_speed), 0., 0.))
+        yield (float(speed / max_speed), 0., 0.)
     else:
         raise DockingError("Chassis did not reach the docking waypoint")
     for _ in range(round(.4 * hz)):
-        advance((0., 0., 0.))
+        yield (0., 0., 0.)
     world.park_chassis(plan["parking_wheel_stiffness_nm_rad"], plan["parking_wheel_damping_nm_s_rad"])
     for _ in range(round(plan["parking_settle_s"] * hz)):
-        advance((0., 0., 0.))
+        yield (0., 0., 0.)
 
 
 class Contacts:

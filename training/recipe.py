@@ -20,6 +20,16 @@ UPSTREAM_RECIPE = Path("configs/pi05/pi05_paligemma_tron2_full_finetune.py")
 LORA_RECIPE = Path("configs/pi05/pi05_paligemma_libero_10_lora_finetune.py")
 
 
+def action_window_start(has_pauses):
+    """The simulator snapshots after applying the current command.
+
+    For an uninterrupted recording the next row carries the first target
+    still to be executed. The segmented teleop reader has its own same-row
+    contract and does not allow a next-row offset across a pause.
+    """
+    return 0 if has_pauses else 1
+
+
 def build_validation_dataset(dataset, validation_root, work_dir, samples_per_episode):
     """Build a validation dataset with fixed action windows and training statistics.
 
@@ -53,7 +63,11 @@ def build_validation_dataset(dataset, validation_root, work_dir, samples_per_epi
         rows = pq.read_table(path, columns=["dataset_from_index", "dataset_to_index"]).to_pylist()
         for row in rows:
             start, end = row["dataset_from_index"], row["dataset_to_index"]
-            length = end - start
+            # Never let the V3 reader replace a terminal observation with a
+            # random sample because it has no next command in this episode.
+            length = end - start - source["window_start_idx"]
+            if length < 1:
+                raise ValueError("No executable action in validation episode")
             count = min(samples_per_episode, length)
             indices.extend(start + (2 * i + 1) * length // (2 * count) for i in range(count))
     if not indices:
@@ -119,7 +133,7 @@ def build_recipe(config, dataset_root, checkpoint_dir, work_dir, has_pauses):
         instruction_source="subtask" if has_pauses else "task",
         use_delta=False,
         action_key="action",
-        window_start_idx=0,
+        window_start_idx=action_window_start(has_pauses),
         action_window_size=horizon,
     )
     if has_pauses:

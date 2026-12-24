@@ -4,6 +4,50 @@ from collections import deque
 import math
 
 import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+class PolicyHold:
+    """Verify consecutive free-air ticks while the policy keeps driving both arms."""
+
+    def __init__(self, grasp, hz):
+        self.hz = hz
+        self.required = round(grasp["planning"]["hold_s"] * hz)
+        self.limits = grasp["verification"]
+        self.anchor = None
+        self.longest = self.duration = 0
+        self.stats = {}
+
+    def tick(self, ready, pose, relative, clearance, tilt):
+        if not ready:
+            self.anchor = None
+            self.duration = 0
+            return False
+        if self.anchor is not None:
+            initial, rim = self.anchor
+            drift = float(np.linalg.norm(pose[:3] - initial[:3]))
+            slip = float(np.linalg.norm(relative - rim, axis=1).max())
+            angle = float(np.rad2deg((Rotation.from_quat(initial[3:]).inv()
+                                      * Rotation.from_quat(pose[3:])).magnitude()))
+            if (drift > self.limits["maximum_hold_drift_m"]
+                    or slip > self.limits["maximum_relative_drift_m"]
+                    or angle > self.limits["maximum_hold_rotation_deg"]):
+                self.anchor = None
+        if self.anchor is None:
+            self.anchor = pose.copy(), relative.copy()
+            self.duration = 0
+            drift = slip = angle = 0.
+            self.stats = dict(min_z_m=float(pose[2]), max_z_m=float(pose[2]), min_clearance_m=clearance,
+                              max_tilt_deg=tilt, drift_m=0., slip_m=0., rotation_deg=0.)
+        else:
+            self.duration += 1
+        self.longest = max(self.duration, self.longest)
+        s = self.stats
+        s.update(min_z_m=min(s["min_z_m"], float(pose[2])), max_z_m=max(s["max_z_m"], float(pose[2])),
+                 min_clearance_m=min(s["min_clearance_m"], clearance), max_tilt_deg=max(s["max_tilt_deg"], tilt),
+                 drift_m=max(s["drift_m"], drift), slip_m=max(s["slip_m"], slip),
+                 rotation_deg=max(s["rotation_deg"], angle))
+        return self.duration >= self.required
 
 
 class GraspReward:
